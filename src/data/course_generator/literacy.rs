@@ -817,7 +817,9 @@ mod test {
     use crate::data::{
         BasicAsset, CourseGenerator, CourseManifest, ExerciseAsset, ExerciseManifest, ExerciseType,
         GenerateManifests, GeneratedCourse, LessonManifest, UserPreferences,
-        course_generator::literacy::{LiteracyConfig, LiteracyLesson, LiteracyLessonType},
+        course_generator::literacy::{
+            LiteracyConfig, LiteracyFile, LiteracyLesson, LiteracyLessonType,
+        },
     };
     use vfs::VfsPath;
 
@@ -1127,6 +1129,40 @@ mod test {
         let error = LiteracyLesson::open_lesson(&vfs_path(&lesson_dir), "lesson_0".into())
             .expect_err("duplicate short IDs should fail");
         assert!(error.to_string().contains("duplicate short ID"));
+        Ok(())
+    }
+
+    /// Verifies that duplicate short IDs are rejected regardless of file order or kind.
+    #[test]
+    fn duplicate_short_id_both_kinds_and_orders() -> Result<()> {
+        let (_temp_dir, lesson_dir) = temp_lesson()?;
+        let lesson_root = vfs_path(&lesson_dir);
+        let short_id = "item".to_string();
+
+        // Test each ordering and combination of duplicate short IDs.
+        let cases = vec![
+            vec![
+                LiteracyFile::Example(short_id.clone()),
+                LiteracyFile::Exception(short_id.clone()),
+            ],
+            vec![
+                LiteracyFile::Exception(short_id.clone()),
+                LiteracyFile::Example(short_id.clone()),
+            ],
+            vec![
+                LiteracyFile::Example(short_id.clone()),
+                LiteracyFile::Example(short_id.clone()),
+            ],
+            vec![
+                LiteracyFile::Exception(short_id.clone()),
+                LiteracyFile::Exception(short_id.clone()),
+            ],
+        ];
+        for files in cases {
+            let error = LiteracyLesson::create_lesson(&lesson_root, "lesson_0".into(), &files)
+                .expect_err("duplicate short IDs should fail");
+            assert!(error.to_string().contains("duplicate short ID"));
+        }
         Ok(())
     }
 
