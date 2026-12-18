@@ -633,14 +633,16 @@ pub enum ExerciseAsset {
         lesson_type: LiteracyLessonType,
 
         /// The examples to use in the lesson's exercise. Each example can optionally be paired
-        /// with an answer, such as a translation into another script.
+        /// with an answer, such as a translation into another script, and an optional practice
+        /// exercise for extra practice outside Trane.
         #[serde(default)]
-        examples: Vec<(String, Option<String>)>,
+        examples: Vec<(String, Option<String>, Option<String>)>,
 
         /// The exceptions to the examples to use in the lesson's exercise. Each exception can
-        /// optionally be paired with an answer, such as a translation into another script.
+        /// optionally be paired with an answer, such as a translation into another script, and an
+        /// optional practice exercise for extra practice outside Trane.
         #[serde(default)]
-        exceptions: Vec<(String, Option<String>)>,
+        exceptions: Vec<(String, Option<String>, Option<String>)>,
     },
 
     /// An asset which stores a link to a SoundSlice.
@@ -1320,10 +1322,14 @@ mod test {
         let literacy_asset = ExerciseAsset::LiteracyAsset {
             lesson_type: LiteracyLessonType::Reading,
             examples: vec![
-                ("C".to_string(), None),
-                ("D".to_string(), Some("d".to_string())),
+                ("C".to_string(), None, None),
+                (
+                    "D".to_string(),
+                    Some("d".to_string()),
+                    Some("Practice D".to_string()),
+                ),
             ],
-            exceptions: vec![("E".to_string(), None)],
+            exceptions: vec![("E".to_string(), None, None)],
         };
         let root = VfsPath::new(vfs::PhysicalFS::new(temp_dir.path()));
         assert!(literacy_asset.verify_paths(&root)?);

@@ -59,11 +59,11 @@ pub const EXAMPLE_SUFFIX: &str = ".example.md";
 /// The extension of files containing exceptions.
 pub const EXCEPTION_SUFFIX: &str = ".exception.md";
 
-/// The extension of files containing the answer to an example.
+/// The extension of files containing the answer to an example or exception.
 pub const ANSWER_SUFFIX: &str = ".answer.md";
 
-/// The extension of files containing the answer to an exception.
-pub const EXCEPTION_ANSWER_SUFFIX: &str = ".exception_answer.md";
+/// The extension of files containing an optional practice exercise for an example or exception.
+pub const PRACTICE_SUFFIX: &str = ".practice.md";
 
 /// The name of the file containing a list of examples.
 pub const SIMPLE_EXAMPLES_FILE: &str = "simple_examples.md";
@@ -107,11 +107,12 @@ pub enum LiteracyFile {
     /// The file containing the back of the flashcard for the exercise with the given short ID.
     Exception(String),
 
-    /// The file containing the answer to the example with the given short ID.
-    ExampleAnswer(String),
+    /// The file containing the answer to the example or exception with the given short ID.
+    Answer(String),
 
-    /// The file containing the answer to the exception with the given short ID.
-    ExceptionAnswer(String),
+    /// The file containing an optional practice exercise for the example or exception with the
+    /// given short ID.
+    Practice(String),
 
     /// The file containing one example per line.
     SimpleExamples,
@@ -188,11 +189,11 @@ impl TryFrom<&str> for LiteracyFile {
             }
             file_name if file_name.ends_with(ANSWER_SUFFIX) => {
                 let short_id = file_name.strip_suffix(ANSWER_SUFFIX).unwrap();
-                Ok(LiteracyFile::ExampleAnswer(short_id.to_string()))
+                Ok(LiteracyFile::Answer(short_id.to_string()))
             }
-            file_name if file_name.ends_with(EXCEPTION_ANSWER_SUFFIX) => {
-                let short_id = file_name.strip_suffix(EXCEPTION_ANSWER_SUFFIX).unwrap();
-                Ok(LiteracyFile::ExceptionAnswer(short_id.to_string()))
+            file_name if file_name.ends_with(PRACTICE_SUFFIX) => {
+                let short_id = file_name.strip_suffix(PRACTICE_SUFFIX).unwrap();
+                Ok(LiteracyFile::Practice(short_id.to_string()))
             }
             SIMPLE_EXAMPLES_FILE => Ok(LiteracyFile::SimpleExamples),
             SIMPLE_EXCEPTIONS_FILE => Ok(LiteracyFile::SimpleExceptions),
@@ -243,14 +244,18 @@ pub struct SimpleExceptionsWithAnswersEntry {
 /// format `<short_id>.lesson`. Examples are read from files with the suffix `.example.md`. The
 /// optional exceptions are read from files with the suffix `.exception.md`. Examples and exceptions
 /// can be paired with an optional answer, such as a translation into another script, by adding a
-/// file with the suffix `.answer.md` for examples and `.exception_answer.md` for exceptions.
+/// file with the suffix `.answer.md`. Examples and exceptions can also be paired with an optional
+/// practice exercise by adding a file with the suffix `.practice.md`. Practice files contain an
+/// exercise for extra practice outside the Trane loop. The short ID of each example or exception
+/// must be unique across both examples and exceptions in a lesson.
 ///
 /// Simple examples and exceptions can be added by reading examples from the file
 /// `simple_examples.md` and exceptions from the file `simple_exceptions.md`. Each line of these
 /// files is treated as a separate example or exception. Examples and exceptions with an optional
 /// answer can be added from the files `simple_examples_with_answers.yaml` and
 /// `simple_exceptions_with_answers.yaml`. Each entry in these files contains the example or
-/// exception and an optional answer.
+/// exception and an optional answer. Practice fields are not supported here, as these files are
+/// only meant for simple lessons.
 ///
 /// Additional fields like the name, dependencies, and superseded lessons can be set by creating a
 /// file named `lesson.<PROPERTY_NAME>.json` in the lesson directory with the serialized value of
@@ -287,12 +292,12 @@ pub struct LiteracyLesson {
     pub instructions: Option<BasicAsset>,
 
     /// The examples for the lesson. Each example can optionally be paired with an answer, such as
-    /// a translation into another script.
-    pub examples: Vec<(String, Option<String>)>,
+    /// a translation into another script, and an optional practice exercise.
+    pub examples: Vec<(String, Option<String>, Option<String>)>,
 
     /// The exceptions for the lesson. Each exception can optionally be paired with an answer, such
-    /// as a translation into another script.
-    pub exceptions: Vec<(String, Option<String>)>,
+    /// as a translation into another script, and an optional practice exercise.
+    pub exceptions: Vec<(String, Option<String>, Option<String>)>,
 }
 
 impl LiteracyLesson {
@@ -315,22 +320,65 @@ impl LiteracyLesson {
             exceptions: vec![],
         };
 
-        // Collect the answers to the individual examples and exceptions. This is done before
-        // reading the examples and exceptions themselves, because the answer files might be
-        // processed in any order.
-        let mut example_answers = BTreeMap::new();
-        let mut exception_answers = BTreeMap::new();
+        // Collect the short IDs of the examples and exceptions and verify that they are unique
+        // across both kinds. This is done first so that answer and practice files can be validated
+        // against the items in the lesson.
+        let mut example_ids = UstrSet::default();
+        let mut exception_ids = UstrSet::default();
         for lesson_file in files {
             match lesson_file {
-                LiteracyFile::ExampleAnswer(short_id) => {
+                LiteracyFile::Example(short_id) => {
+                    let short_id = Ustr::from(short_id.as_str());
+                    if exception_ids.contains(&short_id) || !example_ids.insert(short_id) {
+                        return Err(anyhow!(
+                            "Example and exception short IDs must be unique within a lesson, \
+                             found duplicate short ID: {short_id}"
+                        ));
+                    }
+                }
+                LiteracyFile::Exception(short_id) => {
+                    let short_id = Ustr::from(short_id.as_str());
+                    if example_ids.contains(&short_id) || !exception_ids.insert(short_id) {
+                        return Err(anyhow!(
+                            "Example and exception short IDs must be unique within a lesson, \
+                             found duplicate short ID: {short_id}"
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Collect the answers and practice exercises for the individual examples and exceptions.
+        // This is done before reading the examples and exceptions themselves, because the answer
+        // and practice files might be processed in any order.
+        let mut answers = UstrMap::default();
+        let mut practices = UstrMap::default();
+        for lesson_file in files {
+            match lesson_file {
+                LiteracyFile::Answer(short_id) => {
+                    let short_id = Ustr::from(short_id.as_str());
+                    if !example_ids.contains(&short_id) && !exception_ids.contains(&short_id) {
+                        return Err(anyhow!(
+                            "Answer file {short_id}{ANSWER_SUFFIX} has no matching example \
+                             or exception"
+                        ));
+                    }
                     let path = lesson_root.join(format!("{short_id}{ANSWER_SUFFIX}"))?;
                     let answer = LiteracyFile::open_md(&path)?;
-                    example_answers.insert(short_id.clone(), answer);
+                    answers.insert(short_id, answer);
                 }
-                LiteracyFile::ExceptionAnswer(short_id) => {
-                    let path = lesson_root.join(format!("{short_id}{EXCEPTION_ANSWER_SUFFIX}"))?;
-                    let answer = LiteracyFile::open_md(&path)?;
-                    exception_answers.insert(short_id.clone(), answer);
+                LiteracyFile::Practice(short_id) => {
+                    let short_id = Ustr::from(short_id.as_str());
+                    if !example_ids.contains(&short_id) && !exception_ids.contains(&short_id) {
+                        return Err(anyhow!(
+                            "Practice file {short_id}{PRACTICE_SUFFIX} has no matching example \
+                             or exception"
+                        ));
+                    }
+                    let path = lesson_root.join(format!("{short_id}{PRACTICE_SUFFIX}"))?;
+                    let practice = LiteracyFile::open_md(&path)?;
+                    practices.insert(short_id, practice);
                 }
                 _ => {}
             }
@@ -375,31 +423,37 @@ impl LiteracyLesson {
                     });
                 }
                 LiteracyFile::Example(short_id) => {
+                    let short_id = Ustr::from(short_id.as_str());
                     let path = lesson_root.join(format!("{short_id}{EXAMPLE_SUFFIX}"))?;
                     let example = LiteracyFile::open_md(&path)?;
-                    let answer = example_answers.get(short_id).cloned();
-                    lesson.examples.push((example, answer));
+                    let answer = answers.get(&short_id).cloned();
+                    let practice = practices.get(&short_id).cloned();
+                    lesson.examples.push((example, answer, practice));
                 }
                 LiteracyFile::Exception(short_id) => {
+                    let short_id = Ustr::from(short_id.as_str());
                     let path = lesson_root.join(format!("{short_id}{EXCEPTION_SUFFIX}"))?;
                     let exception = LiteracyFile::open_md(&path)?;
-                    let answer = exception_answers.get(short_id).cloned();
-                    lesson.exceptions.push((exception, answer));
+                    let answer = answers.get(&short_id).cloned();
+                    let practice = practices.get(&short_id).cloned();
+                    lesson.exceptions.push((exception, answer, practice));
                 }
-                LiteracyFile::ExampleAnswer(_) | LiteracyFile::ExceptionAnswer(_) => {}
+                LiteracyFile::Answer(_) | LiteracyFile::Practice(_) => {}
                 LiteracyFile::SimpleExamples => {
                     let path = lesson_root.join(SIMPLE_EXAMPLES_FILE)?;
                     let examples = LiteracyFile::open_md_list(&path)?;
                     lesson
                         .examples
-                        .extend(examples.into_iter().map(|example| (example, None)));
+                        .extend(examples.into_iter().map(|example| (example, None, None)));
                 }
                 LiteracyFile::SimpleExceptions => {
                     let path = lesson_root.join(SIMPLE_EXCEPTIONS_FILE)?;
                     let exceptions = LiteracyFile::open_md_list(&path)?;
-                    lesson
-                        .exceptions
-                        .extend(exceptions.into_iter().map(|exception| (exception, None)));
+                    lesson.exceptions.extend(
+                        exceptions
+                            .into_iter()
+                            .map(|exception| (exception, None, None)),
+                    );
                 }
                 LiteracyFile::SimpleExamplesWithAnswers => {
                     let path = lesson_root.join(SIMPLE_EXAMPLES_WITH_ANSWERS_FILE)?;
@@ -408,7 +462,7 @@ impl LiteracyLesson {
                     lesson.examples.extend(
                         examples
                             .into_iter()
-                            .map(|entry| (entry.example, entry.answer)),
+                            .map(|entry| (entry.example, entry.answer, None)),
                     );
                 }
                 LiteracyFile::SimpleExceptionsWithAnswers => {
@@ -418,7 +472,7 @@ impl LiteracyLesson {
                     lesson.exceptions.extend(
                         exceptions
                             .into_iter()
-                            .map(|entry| (entry.exception, entry.answer)),
+                            .map(|entry| (entry.exception, entry.answer, None)),
                     );
                 }
             }
@@ -753,7 +807,11 @@ impl GenerateManifests for LiteracyConfig {
 mod test {
     use anyhow::Result;
     use pretty_assertions::assert_eq;
-    use std::{collections::BTreeMap, fs, path::Path};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::{Path, PathBuf},
+    };
     use ustr::{Ustr, UstrSet};
 
     use crate::data::{
@@ -971,11 +1029,16 @@ mod test {
         fs::write(lesson_dir.join("example_0.example.md"), "Example 0")?;
         fs::write(lesson_dir.join("example_1.example.md"), "Example 1")?;
         fs::write(lesson_dir.join("example_0.answer.md"), "Answer 0")?;
+        fs::write(lesson_dir.join("example_0.practice.md"), "Practice 0")?;
         fs::write(lesson_dir.join("exception_0.exception.md"), "Exception 0")?;
         fs::write(lesson_dir.join("exception_1.exception.md"), "Exception 1")?;
         fs::write(
-            lesson_dir.join("exception_0.exception_answer.md"),
+            lesson_dir.join("exception_0.answer.md"),
             "Exception Answer 0",
+        )?;
+        fs::write(
+            lesson_dir.join("exception_1.practice.md"),
+            "Exception Practice 1",
         )?;
         fs::write(
             lesson_dir.join("simple_examples.md"),
@@ -1007,32 +1070,93 @@ mod test {
                 content: "Instructions".to_string(),
             }),
             examples: vec![
-                ("Example 0".to_string(), Some("Answer 0".to_string())),
-                ("Example 1".to_string(), None),
-                ("Simple Example 0".to_string(), None),
-                ("Simple Example 1".to_string(), None),
+                (
+                    "Example 0".to_string(),
+                    Some("Answer 0".to_string()),
+                    Some("Practice 0".to_string()),
+                ),
+                ("Example 1".to_string(), None, None),
+                ("Simple Example 0".to_string(), None, None),
+                ("Simple Example 1".to_string(), None, None),
                 (
                     "Yaml Example 0".to_string(),
                     Some("Yaml Answer 0".to_string()),
+                    None,
                 ),
-                ("Yaml Example 1".to_string(), None),
+                ("Yaml Example 1".to_string(), None, None),
             ],
             exceptions: vec![
                 (
                     "Exception 0".to_string(),
                     Some("Exception Answer 0".to_string()),
+                    None,
                 ),
-                ("Exception 1".to_string(), None),
-                ("Simple Exception 0".to_string(), None),
-                ("Simple Exception 1".to_string(), None),
+                (
+                    "Exception 1".to_string(),
+                    None,
+                    Some("Exception Practice 1".to_string()),
+                ),
+                ("Simple Exception 0".to_string(), None, None),
+                ("Simple Exception 1".to_string(), None, None),
                 (
                     "Yaml Exception 0".to_string(),
                     Some("Yaml Answer 0".to_string()),
+                    None,
                 ),
-                ("Yaml Exception 1".to_string(), None),
+                ("Yaml Exception 1".to_string(), None, None),
             ],
         };
         assert_eq!(lesson, want);
+        Ok(())
+    }
+
+    /// Creates a temporary course directory with an empty lesson directory.
+    fn temp_lesson() -> Result<(tempfile::TempDir, PathBuf)> {
+        let temp_dir = tempfile::tempdir()?;
+        let lesson_dir = temp_dir.path().join("lesson_0.lesson");
+        fs::create_dir_all(&lesson_dir)?;
+        Ok((temp_dir, lesson_dir))
+    }
+
+    /// Verifies that duplicate short IDs across examples and exceptions are rejected.
+    #[test]
+    fn duplicate_example_exception_short_id() -> Result<()> {
+        let (_temp_dir, lesson_dir) = temp_lesson()?;
+        fs::write(lesson_dir.join("item.example.md"), "Example")?;
+        fs::write(lesson_dir.join("item.exception.md"), "Exception")?;
+        let error = LiteracyLesson::open_lesson(&vfs_path(&lesson_dir), "lesson_0".into())
+            .expect_err("duplicate short IDs should fail");
+        assert!(error.to_string().contains("duplicate short ID"));
+        Ok(())
+    }
+
+    /// Verifies that orphan practice files are rejected.
+    #[test]
+    fn orphan_practice_file() -> Result<()> {
+        let (_temp_dir, lesson_dir) = temp_lesson()?;
+        fs::write(lesson_dir.join("missing.practice.md"), "Practice")?;
+        let error = LiteracyLesson::open_lesson(&vfs_path(&lesson_dir), "lesson_0".into())
+            .expect_err("orphan practice file should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("has no matching example or exception")
+        );
+        Ok(())
+    }
+
+    /// Verifies that answer files without a matching example or exception are rejected.
+    #[test]
+    fn orphan_answer_file() -> Result<()> {
+        let (_temp_dir, lesson_dir) = temp_lesson()?;
+        fs::write(lesson_dir.join("missing.answer.md"), "Answer")?;
+        let error = LiteracyLesson::open_lesson(&vfs_path(&lesson_dir), "lesson_0".into())
+            .expect_err("orphan answer file should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("has no matching example or exception")
+        );
         Ok(())
     }
 
@@ -1073,16 +1197,20 @@ mod test {
             let encompassed_content = "[[\"lesson_0\", 1.0], [\"other_lesson\", 0.5]]";
             fs::write(&encompassed_file, encompassed_content)?;
 
-            // Write individual example and exception files.
+            // Write individual example and exception files and their practice exercises.
             for j in 0..num_examples {
                 let example_file = lesson_dir.join(format!("example_{j}.example.md"));
                 let example_content = format!("example_{j}");
                 fs::write(&example_file, example_content)?;
+                let practice_file = lesson_dir.join(format!("example_{j}.practice.md"));
+                fs::write(&practice_file, format!("practice_example_{j}"))?;
             }
             for j in 0..num_exceptions {
                 let exception_file = lesson_dir.join(format!("exception_{j}.exception.md"));
                 let exception_content = format!("exception_{j}");
                 fs::write(&exception_file, exception_content)?;
+                let practice_file = lesson_dir.join(format!("exception_{j}.practice.md"));
+                fs::write(&practice_file, format!("practice_exception_{j}"))?;
             }
 
             // If simple examples and exceptions are requested, generate the `simple_examples.md`
@@ -1199,31 +1327,51 @@ mod test {
                         exercise_asset: ExerciseAsset::LiteracyAsset {
                             lesson_type: LiteracyLessonType::Dictation,
                             examples: vec![
-                                ("example_0".to_string(), None),
-                                ("example_1".to_string(), None),
-                                ("simple_example_0".to_string(), None),
-                                ("simple_example_1".to_string(), None),
+                                (
+                                    "example_0".to_string(),
+                                    None,
+                                    Some("practice_example_0".to_string()),
+                                ),
+                                (
+                                    "example_1".to_string(),
+                                    None,
+                                    Some("practice_example_1".to_string()),
+                                ),
+                                ("simple_example_0".to_string(), None, None),
+                                ("simple_example_1".to_string(), None, None),
                                 (
                                     "simple_example_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_example_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                             exceptions: vec![
-                                ("exception_0".to_string(), None),
-                                ("exception_1".to_string(), None),
-                                ("simple_exception_0".to_string(), None),
-                                ("simple_exception_1".to_string(), None),
+                                (
+                                    "exception_0".to_string(),
+                                    None,
+                                    Some("practice_exception_0".to_string()),
+                                ),
+                                (
+                                    "exception_1".to_string(),
+                                    None,
+                                    Some("practice_exception_1".to_string()),
+                                ),
+                                ("simple_exception_0".to_string(), None, None),
+                                ("simple_exception_1".to_string(), None, None),
                                 (
                                     "simple_exception_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_exception_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                         },
@@ -1258,31 +1406,51 @@ mod test {
                         exercise_asset: ExerciseAsset::LiteracyAsset {
                             lesson_type: LiteracyLessonType::Reading,
                             examples: vec![
-                                ("example_0".to_string(), None),
-                                ("example_1".to_string(), None),
-                                ("simple_example_0".to_string(), None),
-                                ("simple_example_1".to_string(), None),
+                                (
+                                    "example_0".to_string(),
+                                    None,
+                                    Some("practice_example_0".to_string()),
+                                ),
+                                (
+                                    "example_1".to_string(),
+                                    None,
+                                    Some("practice_example_1".to_string()),
+                                ),
+                                ("simple_example_0".to_string(), None, None),
+                                ("simple_example_1".to_string(), None, None),
                                 (
                                     "simple_example_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_example_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                             exceptions: vec![
-                                ("exception_0".to_string(), None),
-                                ("exception_1".to_string(), None),
-                                ("simple_exception_0".to_string(), None),
-                                ("simple_exception_1".to_string(), None),
+                                (
+                                    "exception_0".to_string(),
+                                    None,
+                                    Some("practice_exception_0".to_string()),
+                                ),
+                                (
+                                    "exception_1".to_string(),
+                                    None,
+                                    Some("practice_exception_1".to_string()),
+                                ),
+                                ("simple_exception_0".to_string(), None, None),
+                                ("simple_exception_1".to_string(), None, None),
                                 (
                                     "simple_exception_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_exception_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                         },
@@ -1320,31 +1488,51 @@ mod test {
                         exercise_asset: ExerciseAsset::LiteracyAsset {
                             lesson_type: LiteracyLessonType::Dictation,
                             examples: vec![
-                                ("example_0".to_string(), None),
-                                ("example_1".to_string(), None),
-                                ("simple_example_0".to_string(), None),
-                                ("simple_example_1".to_string(), None),
+                                (
+                                    "example_0".to_string(),
+                                    None,
+                                    Some("practice_example_0".to_string()),
+                                ),
+                                (
+                                    "example_1".to_string(),
+                                    None,
+                                    Some("practice_example_1".to_string()),
+                                ),
+                                ("simple_example_0".to_string(), None, None),
+                                ("simple_example_1".to_string(), None, None),
                                 (
                                     "simple_example_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_example_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                             exceptions: vec![
-                                ("exception_0".to_string(), None),
-                                ("exception_1".to_string(), None),
-                                ("simple_exception_0".to_string(), None),
-                                ("simple_exception_1".to_string(), None),
+                                (
+                                    "exception_0".to_string(),
+                                    None,
+                                    Some("practice_exception_0".to_string()),
+                                ),
+                                (
+                                    "exception_1".to_string(),
+                                    None,
+                                    Some("practice_exception_1".to_string()),
+                                ),
+                                ("simple_exception_0".to_string(), None, None),
+                                ("simple_exception_1".to_string(), None, None),
                                 (
                                     "simple_exception_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_exception_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                         },
@@ -1382,31 +1570,51 @@ mod test {
                         exercise_asset: ExerciseAsset::LiteracyAsset {
                             lesson_type: LiteracyLessonType::Reading,
                             examples: vec![
-                                ("example_0".to_string(), None),
-                                ("example_1".to_string(), None),
-                                ("simple_example_0".to_string(), None),
-                                ("simple_example_1".to_string(), None),
+                                (
+                                    "example_0".to_string(),
+                                    None,
+                                    Some("practice_example_0".to_string()),
+                                ),
+                                (
+                                    "example_1".to_string(),
+                                    None,
+                                    Some("practice_example_1".to_string()),
+                                ),
+                                ("simple_example_0".to_string(), None, None),
+                                ("simple_example_1".to_string(), None, None),
                                 (
                                     "simple_example_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_example_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                             exceptions: vec![
-                                ("exception_0".to_string(), None),
-                                ("exception_1".to_string(), None),
-                                ("simple_exception_0".to_string(), None),
-                                ("simple_exception_1".to_string(), None),
+                                (
+                                    "exception_0".to_string(),
+                                    None,
+                                    Some("practice_exception_0".to_string()),
+                                ),
+                                (
+                                    "exception_1".to_string(),
+                                    None,
+                                    Some("practice_exception_1".to_string()),
+                                ),
+                                ("simple_exception_0".to_string(), None, None),
+                                ("simple_exception_1".to_string(), None, None),
                                 (
                                     "simple_exception_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_exception_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                         },
@@ -1490,31 +1698,51 @@ mod test {
                         exercise_asset: ExerciseAsset::LiteracyAsset {
                             lesson_type: LiteracyLessonType::Reading,
                             examples: vec![
-                                ("example_0".to_string(), None),
-                                ("example_1".to_string(), None),
-                                ("simple_example_0".to_string(), None),
-                                ("simple_example_1".to_string(), None),
+                                (
+                                    "example_0".to_string(),
+                                    None,
+                                    Some("practice_example_0".to_string()),
+                                ),
+                                (
+                                    "example_1".to_string(),
+                                    None,
+                                    Some("practice_example_1".to_string()),
+                                ),
+                                ("simple_example_0".to_string(), None, None),
+                                ("simple_example_1".to_string(), None, None),
                                 (
                                     "simple_example_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_example_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                             exceptions: vec![
-                                ("exception_0".to_string(), None),
-                                ("exception_1".to_string(), None),
-                                ("simple_exception_0".to_string(), None),
-                                ("simple_exception_1".to_string(), None),
+                                (
+                                    "exception_0".to_string(),
+                                    None,
+                                    Some("practice_exception_0".to_string()),
+                                ),
+                                (
+                                    "exception_1".to_string(),
+                                    None,
+                                    Some("practice_exception_1".to_string()),
+                                ),
+                                ("simple_exception_0".to_string(), None, None),
+                                ("simple_exception_1".to_string(), None, None),
                                 (
                                     "simple_exception_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_exception_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                         },
@@ -1552,31 +1780,51 @@ mod test {
                         exercise_asset: ExerciseAsset::LiteracyAsset {
                             lesson_type: LiteracyLessonType::Reading,
                             examples: vec![
-                                ("example_0".to_string(), None),
-                                ("example_1".to_string(), None),
-                                ("simple_example_0".to_string(), None),
-                                ("simple_example_1".to_string(), None),
+                                (
+                                    "example_0".to_string(),
+                                    None,
+                                    Some("practice_example_0".to_string()),
+                                ),
+                                (
+                                    "example_1".to_string(),
+                                    None,
+                                    Some("practice_example_1".to_string()),
+                                ),
+                                ("simple_example_0".to_string(), None, None),
+                                ("simple_example_1".to_string(), None, None),
                                 (
                                     "simple_example_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_example_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                             exceptions: vec![
-                                ("exception_0".to_string(), None),
-                                ("exception_1".to_string(), None),
-                                ("simple_exception_0".to_string(), None),
-                                ("simple_exception_1".to_string(), None),
+                                (
+                                    "exception_0".to_string(),
+                                    None,
+                                    Some("practice_exception_0".to_string()),
+                                ),
+                                (
+                                    "exception_1".to_string(),
+                                    None,
+                                    Some("practice_exception_1".to_string()),
+                                ),
+                                ("simple_exception_0".to_string(), None, None),
+                                ("simple_exception_1".to_string(), None, None),
                                 (
                                     "simple_exception_with_answer_0".to_string(),
                                     Some("simple_answer_0".to_string()),
+                                    None,
                                 ),
                                 (
                                     "simple_exception_with_answer_1".to_string(),
                                     Some("simple_answer_1".to_string()),
+                                    None,
                                 ),
                             ],
                         },
