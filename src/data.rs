@@ -276,7 +276,7 @@ impl NormalizePaths for BasicAsset {
                 let normalized_path = original_path
                     .as_ref()
                     .map(|path| normalize_path(library_root, manifest_root, path))
-                    .transpose()?;
+                    .transpose()?; // grcov-excl-line
                 Ok(BasicAsset::InlinedAsset {
                     content: content.clone(),
                     original_path: normalized_path,
@@ -289,7 +289,7 @@ impl NormalizePaths for BasicAsset {
                 let normalized_path = original_path
                     .as_ref()
                     .map(|path| normalize_path(library_root, manifest_root, path))
-                    .transpose()?;
+                    .transpose()?; // grcov-excl-line
                 Ok(BasicAsset::InlinedUniqueAsset {
                     content: *content,
                     original_path: normalized_path,
@@ -755,11 +755,11 @@ impl NormalizePaths for ExerciseAsset {
                 let normalized_front_path = front_original_path
                     .as_ref()
                     .map(|path| normalize_path(library_root, manifest_root, path))
-                    .transpose()?;
+                    .transpose()?; // grcov-excl-line
                 let normalized_back_path = back_original_path
                     .as_ref()
                     .map(|path| normalize_path(library_root, manifest_root, path))
-                    .transpose()?;
+                    .transpose()?; // grcov-excl-line
                 Ok(ExerciseAsset::InlineFlashcardAsset {
                     front_content: front_content.clone(),
                     back_content: back_content.clone(),

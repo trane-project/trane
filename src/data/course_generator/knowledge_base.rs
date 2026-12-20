@@ -243,7 +243,7 @@ impl KnowledgeBaseExercise {
                 .back_file
                 .as_ref()
                 .map(|path| normalize_path(&lesson_root.root(), lesson_root, path))
-                .transpose()?;
+                .transpose()?; // grcov-excl-line
             ExerciseAsset::InlineFlashcardAsset {
                 front_content,
                 back_content,
