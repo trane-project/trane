@@ -420,6 +420,7 @@ impl LiteracyLesson {
                     let path = lesson_root.join(LESSON_INSTRUCTIONS_FILE)?;
                     lesson.instructions = Some(BasicAsset::InlinedAsset {
                         content: LiteracyFile::open_md(&path)?,
+                        original_path: None,
                     });
                 }
                 LiteracyFile::Example(short_id) => {
@@ -744,6 +745,7 @@ impl LiteracyConfig {
         if path.is_file()? {
             Ok(Some(BasicAsset::InlinedAsset {
                 content: LiteracyFile::open_md(&path)?,
+                original_path: None,
             }))
         } else {
             Ok(None) // grcov-excl-line
@@ -1070,6 +1072,7 @@ mod test {
             description: Some("Description".to_string()),
             instructions: Some(BasicAsset::InlinedAsset {
                 content: "Instructions".to_string(),
+                original_path: None,
             }),
             examples: vec![
                 (
@@ -1663,6 +1666,7 @@ mod test {
             )])),
             updated_instructions: Some(BasicAsset::InlinedAsset {
                 content: "# Course Instructions".to_string(),
+                original_path: None,
             }),
         };
         assert_eq!(got, want);
@@ -1873,6 +1877,7 @@ mod test {
             )])),
             updated_instructions: Some(BasicAsset::InlinedAsset {
                 content: "# Course Instructions".to_string(),
+                original_path: None,
             }),
         };
         assert_eq!(got, want);

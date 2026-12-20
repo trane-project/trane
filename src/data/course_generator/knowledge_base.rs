@@ -237,9 +237,18 @@ impl KnowledgeBaseExercise {
                         .context(format!("failed to read exercise back file {path}"))
                 })
                 .transpose()?;
+            let front_original_path =
+                normalize_path(&lesson_root.root(), lesson_root, &self.front_file)?;
+            let back_original_path = self
+                .back_file
+                .as_ref()
+                .map(|path| normalize_path(&lesson_root.root(), lesson_root, path))
+                .transpose()?; // grcov-excl-line
             ExerciseAsset::InlineFlashcardAsset {
                 front_content,
                 back_content,
+                front_original_path: Some(front_original_path),
+                back_original_path,
             }
         } else {
             ExerciseAsset::FlashcardAsset {
@@ -940,6 +949,8 @@ mod test {
             ExerciseAsset::InlineFlashcardAsset {
                 front_content: "Front content".into(),
                 back_content: Some("Back content".into()),
+                front_original_path: Some("ex1.front.md".into()),
+                back_original_path: Some("ex1.back.md".into()),
             }
         );
         Ok(())

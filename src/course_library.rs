@@ -771,6 +771,8 @@ mod tests {
                 exercise_asset: ExerciseAsset::InlineFlashcardAsset {
                     front_content: "Front".into(),
                     back_content: None,
+                    front_original_path: None,
+                    back_original_path: None,
                 },
             },
         )?;

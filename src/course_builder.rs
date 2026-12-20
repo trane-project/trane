@@ -246,6 +246,7 @@ mod test {
                     .name("Exercise 1".into())
                     .exercise_asset(ExerciseAsset::BasicAsset(BasicAsset::InlinedAsset {
                         content: String::new(),
+                        original_path: None,
                     }))
                     .clone()
             }),
