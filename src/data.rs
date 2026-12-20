@@ -244,6 +244,12 @@ pub enum BasicAsset {
     InlinedAsset {
         /// The content of the asset.
         content: String,
+
+        /// An optional path to the original markdown file from which the content was loaded. The
+        /// path should be declared relative to the directory containing the manifest. It is used
+        /// to resolve relative paths to assets referenced in the markdown content.
+        #[serde(default)]
+        original_path: Option<String>,
     },
 
     /// An asset containing its content as a unique string. Useful for generating assets that are
@@ -251,14 +257,43 @@ pub enum BasicAsset {
     InlinedUniqueAsset {
         /// The content of the asset.
         content: Ustr,
+
+        /// An optional path to the original markdown file from which the content was loaded. The
+        /// path should be declared relative to the directory containing the manifest. It is used
+        /// to resolve relative paths to assets referenced in the markdown content.
+        #[serde(default)]
+        original_path: Option<String>,
     },
 }
 
 impl NormalizePaths for BasicAsset {
     fn normalize_paths(&self, library_root: &VfsPath, manifest_root: &VfsPath) -> Result<Self> {
         match &self {
-            BasicAsset::InlinedAsset { .. } | BasicAsset::InlinedUniqueAsset { .. } => {
-                Ok(self.clone()) // grcov-excl-line
+            BasicAsset::InlinedAsset {
+                content,
+                original_path,
+            } => {
+                let normalized_path = original_path
+                    .as_ref()
+                    .map(|path| normalize_path(library_root, manifest_root, path))
+                    .transpose()?;
+                Ok(BasicAsset::InlinedAsset {
+                    content: content.clone(),
+                    original_path: normalized_path,
+                })
+            }
+            BasicAsset::InlinedUniqueAsset {
+                content,
+                original_path,
+            } => {
+                let normalized_path = original_path
+                    .as_ref()
+                    .map(|path| normalize_path(library_root, manifest_root, path))
+                    .transpose()?;
+                Ok(BasicAsset::InlinedUniqueAsset {
+                    content: *content,
+                    original_path: normalized_path,
+                })
             }
             BasicAsset::MarkdownAsset { path } => {
                 let normalized_path = normalize_path(library_root, manifest_root, path)?;
@@ -625,6 +660,18 @@ pub enum ExerciseAsset {
         /// referring to an external resource which contains the exercise and possibly the answer.
         #[serde(default)]
         back_content: Option<String>,
+
+        /// An optional path to the original markdown file containing the front of the flashcard,
+        /// relative to the directory containing the manifest. It can be used to resolve relative
+        /// paths to assets referenced in the front content.
+        #[serde(default)]
+        front_original_path: Option<String>,
+
+        /// An optional path to the original markdown file containing the back of the flashcard,
+        /// relative to the directory containing the manifest. It can be used to resolve relative
+        /// paths to assets referenced in the front content.
+        #[serde(default)]
+        back_original_path: Option<String>,
     },
 
     /// An asset representing a literacy exercise.
@@ -699,7 +746,27 @@ impl NormalizePaths for ExerciseAsset {
                     back_path: normalized_back_path,
                 })
             }
-            ExerciseAsset::InlineFlashcardAsset { .. } => Ok(self.clone()), // grcov-excl-line
+            ExerciseAsset::InlineFlashcardAsset {
+                front_content,
+                back_content,
+                front_original_path,
+                back_original_path,
+            } => {
+                let normalized_front_path = front_original_path
+                    .as_ref()
+                    .map(|path| normalize_path(library_root, manifest_root, path))
+                    .transpose()?;
+                let normalized_back_path = back_original_path
+                    .as_ref()
+                    .map(|path| normalize_path(library_root, manifest_root, path))
+                    .transpose()?;
+                Ok(ExerciseAsset::InlineFlashcardAsset {
+                    front_content: front_content.clone(),
+                    back_content: back_content.clone(),
+                    front_original_path: normalized_front_path,
+                    back_original_path: normalized_back_path,
+                })
+            }
             ExerciseAsset::LiteracyAsset { .. } | ExerciseAsset::TranscriptionAsset { .. } => {
                 Ok(self.clone()) // grcov-excl-line
             }
@@ -1298,6 +1365,8 @@ mod test {
         let flashcard_asset = ExerciseAsset::InlineFlashcardAsset {
             front_content: "Front".to_string(),
             back_content: Some("Back".to_string()),
+            front_original_path: None,
+            back_original_path: None,
         };
         assert!(flashcard_asset.verify_paths(&root)?);
 
@@ -1393,6 +1462,55 @@ mod test {
         let library_root = root.join("library")?;
         let manifest_root = root.join("library_backup")?;
         assert!(normalize_path(&library_root, &manifest_root, "asset.md").is_err());
+        Ok(())
+    }
+
+    /// Verifies that the original paths of inlined assets are normalized against the manifest
+    /// directory.
+    #[test]
+    fn normalize_inlined_asset_paths() -> Result<()> {
+        let library_root = VfsPath::new(vfs::MemoryFS::new());
+        let manifest_root = library_root.join("course/lesson")?;
+
+        let inlined = BasicAsset::InlinedAsset {
+            content: "content".to_string(),
+            original_path: Some("instructions.md".to_string()),
+        };
+        assert_eq!(
+            inlined.normalize_paths(&library_root, &manifest_root)?,
+            BasicAsset::InlinedAsset {
+                content: "content".to_string(),
+                original_path: Some("course/lesson/instructions.md".to_string()),
+            }
+        );
+
+        let inlined_unique = BasicAsset::InlinedUniqueAsset {
+            content: Ustr::from("content"),
+            original_path: Some("instructions.md".to_string()),
+        };
+        assert_eq!(
+            inlined_unique.normalize_paths(&library_root, &manifest_root)?,
+            BasicAsset::InlinedUniqueAsset {
+                content: Ustr::from("content"),
+                original_path: Some("course/lesson/instructions.md".to_string()),
+            }
+        );
+
+        let inline_flashcard = ExerciseAsset::InlineFlashcardAsset {
+            front_content: "front".to_string(),
+            back_content: Some("back".to_string()),
+            front_original_path: Some("card.front.md".to_string()),
+            back_original_path: Some("../shared/card.back.md".to_string()),
+        };
+        assert_eq!(
+            inline_flashcard.normalize_paths(&library_root, &manifest_root)?,
+            ExerciseAsset::InlineFlashcardAsset {
+                front_content: "front".to_string(),
+                back_content: Some("back".to_string()),
+                front_original_path: Some("course/lesson/card.front.md".to_string()),
+                back_original_path: Some("course/shared/card.back.md".to_string()),
+            }
+        );
         Ok(())
     }
 

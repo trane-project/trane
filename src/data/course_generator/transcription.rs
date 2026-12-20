@@ -320,6 +320,7 @@ impl TranscriptionConfig {
             ])),
             lesson_instructions: Some(BasicAsset::InlinedUniqueAsset {
                 content: *SINGING_INSTRUCTIONS,
+                original_path: None,
             }),
             lesson_material: None,
         };
@@ -415,6 +416,7 @@ impl TranscriptionConfig {
             ])),
             lesson_instructions: Some(BasicAsset::InlinedUniqueAsset {
                 content: *ADVANCED_SINGING_INSTRUCTIONS,
+                original_path: None,
             }),
             lesson_material: None,
         };
@@ -533,6 +535,7 @@ impl TranscriptionConfig {
             ])),
             lesson_instructions: Some(BasicAsset::InlinedUniqueAsset {
                 content: *TRANSCRIPTION_INSTRUCTIONS,
+                original_path: None,
             }),
             lesson_material: None,
         };
@@ -660,6 +663,7 @@ impl TranscriptionConfig {
             ])),
             lesson_instructions: Some(BasicAsset::InlinedUniqueAsset {
                 content: *ADVANCED_TRANSCRIPTION_INSTRUCTIONS,
+                original_path: None,
             }),
             lesson_material: None,
         };
@@ -846,6 +850,7 @@ impl GenerateManifests for TranscriptionConfig {
         let instructions = if course_manifest.course_instructions.is_none() {
             Some(BasicAsset::InlinedUniqueAsset {
                 content: *COURSE_INSTRUCTIONS,
+                original_path: None,
             })
         } else {
             None
@@ -1538,6 +1543,7 @@ mod test {
             metadata: None,
             course_instructions: Some(BasicAsset::InlinedAsset {
                 content: "test".to_string(),
+                original_path: None,
             }),
             course_material: None,
             generator_config: Some(course_generator.clone()),
@@ -1599,6 +1605,7 @@ mod test {
             metadata: None,
             course_instructions: Some(BasicAsset::InlinedAsset {
                 content: "test".to_string(),
+                original_path: None,
             }),
             course_material: None,
             generator_config: Some(course_generator.clone()),
