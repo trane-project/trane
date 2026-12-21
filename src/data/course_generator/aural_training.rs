@@ -212,11 +212,9 @@ impl AuralTrainingFile {
             AuralTrainingFile::Takadimi(_) => TAKADIMI_SUFFIX,
             AuralTrainingFile::Target(_) => TARGET_SUFFIX,
             AuralTrainingFile::Backing(_) => BACKING_SUFFIX,
-            // grcov-excl-start
-            AuralTrainingFile::IntroductionFront(_) => INTRODUCTION_FRONT_SUFFIX,
-            AuralTrainingFile::IntroductionBack(_) => INTRODUCTION_BACK_SUFFIX,
-            AuralTrainingFile::IntroductionName(_) => INTRODUCTION_NAME_SUFFIX,
-            // grcov-excl-stop
+            AuralTrainingFile::IntroductionFront(_) => INTRODUCTION_FRONT_SUFFIX, // grcov-excl-line
+            AuralTrainingFile::IntroductionBack(_) => INTRODUCTION_BACK_SUFFIX,   // grcov-excl-line
+            AuralTrainingFile::IntroductionName(_) => INTRODUCTION_NAME_SUFFIX,   // grcov-excl-line
         }
     }
 }
@@ -331,11 +329,14 @@ impl AuralTrainingConfig {
     fn open_course_directory(course_root: &VfsPath, folder: &str) -> Result<VfsPath> {
         let directory = course_root
             .join(folder)
-            .with_context(|| format!("cannot open {folder} directory"))?; // grcov-excl-line
+            // grcov-excl-start
+            .with_context(|| format!("cannot open {folder} directory"))?;
+        // grcov-excl-stop
         if !directory
             .is_dir()
+            // grcov-excl-start
             .with_context(|| format!("cannot read {folder} directory {}", directory.as_str()))?
-        // grcov-excl-line
+        // grcov-excl-stop
         {
             bail!(
                 "{folder} directory does not exist in {}",
@@ -350,7 +351,7 @@ impl AuralTrainingConfig {
     fn generate_exercise_asset(
         short_id: &str,
         folder: &str,
-        files: Vec<AuralTrainingFile>,
+        files: &[AuralTrainingFile],
         lesson_type: AuralTrainingLessonType,
     ) -> Result<AuralTrainingAsset> {
         let mut audio = None;
@@ -372,12 +373,11 @@ impl AuralTrainingConfig {
                 AuralTrainingFile::Takadimi(_) => takadimi = Some(path),
                 AuralTrainingFile::Target(_) => target = Some(path),
                 AuralTrainingFile::Backing(_) => backing = Some(path),
-                // grcov-excl-start
                 AuralTrainingFile::IntroductionFront(_)
                 | AuralTrainingFile::IntroductionBack(_)
                 | AuralTrainingFile::IntroductionName(_) => {
-                    bail!("Introduction file {path} cannot be used in the {folder} folder");
-                } // grcov-excl-stop
+                    bail!("Introduction file {path} cannot be used in the {folder} folder"); // grcov-excl-line
+                }
             }
         }
 
@@ -421,13 +421,12 @@ impl AuralTrainingConfig {
         })
     }
 
-    /// Reads all the exercises in a course folder. The returned assets have paths relative to the
-    /// course root.
+    /// Reads and groups the files in a course folder by exercise short ID. The returned file paths
+    /// are relative to the course root.
     fn open_material_directory(
         course_root: &VfsPath,
         material: Material,
-        lesson_type: AuralTrainingLessonType,
-    ) -> Result<Vec<(String, AuralTrainingAsset)>> {
+    ) -> Result<Vec<(String, Vec<AuralTrainingFile>)>> {
         // Collect the visible files and sort them by filename. Sorting here makes the discovered
         // short IDs and the generated exercises deterministic.
         let folder = material.folder();
@@ -435,12 +434,15 @@ impl AuralTrainingConfig {
         let mut file_paths = Vec::new();
         for entry in directory
             .read_dir()
+            // grcov-excl-start
             .with_context(|| format!("cannot read {folder} directory {}", directory.as_str()))?
-        // grcov-excl-line
+        // grcov-excl-stop
         {
             if entry
                 .is_file()
-                .with_context(|| format!("cannot inspect entry {}", entry.as_str()))? // grcov-excl-line
+                // grcov-excl-start
+                .with_context(|| format!("cannot inspect entry {}", entry.as_str()))?
+                // grcov-excl-stop
                 && !entry.filename().starts_with('.')
             {
                 file_paths.push(entry);
@@ -472,15 +474,8 @@ impl AuralTrainingConfig {
             }
         }
 
-        // Validate each exercise and convert its files into an asset. Iterating over the sorted
-        // map keeps the resulting exercises in short ID order.
-        files_by_id
-            .into_iter()
-            .map(|(short_id, files)| {
-                let asset = Self::generate_exercise_asset(&short_id, folder, files, lesson_type)?;
-                Ok((short_id, asset))
-            })
-            .collect()
+        // The map is sorted by short ID, so collecting it keeps exercises in that order.
+        Ok(files_by_id.into_iter().collect())
     }
 
     /// Generates the exercises for a lesson from the discovered exercises.
@@ -556,7 +551,9 @@ impl AuralTrainingConfig {
             .map(|(short_id, asset)| {
                 let asset = asset
                     .normalize_paths(library_root, course_root)
-                    .with_context(|| format!("cannot normalize paths for exercise {short_id}"))?; // grcov-excl-line
+                    // grcov-excl-start
+                    .with_context(|| format!("cannot normalize paths for exercise {short_id}"))?;
+                // grcov-excl-stop
                 Ok((short_id, asset))
             })
             .collect()
@@ -572,18 +569,16 @@ impl AuralTrainingConfig {
     ) -> Result<Option<(LessonManifest, Vec<ExerciseManifest>)>> {
         // The introduction folder is optional. A course without it simply has no introduction
         // lesson and no introduction dependency.
+        // grcov-excl-start
         let lesson_root = course_root
             .join(INTRODUCTION_FOLDER)
-            .with_context(|| format!("cannot open {INTRODUCTION_FOLDER} directory"))?; // grcov-excl-line
-        let is_directory = lesson_root
-            .is_dir()
-            // grcov-excl-start
-            .with_context(|| {
-                format!(
-                    "cannot read {INTRODUCTION_FOLDER} directory {}",
-                    lesson_root.as_str()
-                )
-            })?;
+            .with_context(|| format!("cannot open {INTRODUCTION_FOLDER} directory"))?;
+        let is_directory = lesson_root.is_dir().with_context(|| {
+            format!(
+                "cannot read {INTRODUCTION_FOLDER} directory {}",
+                lesson_root.as_str()
+            )
+        })?;
         // grcov-excl-stop
         if !is_directory {
             return Ok(None);
@@ -594,13 +589,15 @@ impl AuralTrainingConfig {
         let mut files_by_id: BTreeMap<String, Vec<AuralTrainingFile>> = BTreeMap::new();
         for entry in lesson_root
             .read_dir()
+            // grcov-excl-start
             .with_context(|| format!("cannot read {INTRODUCTION_FOLDER} directory"))?
-        // grcov-excl-line
+        // grcov-excl-stop
         {
             if !entry
                 .is_file()
+                // grcov-excl-start
                 .with_context(|| format!("cannot inspect entry {}", entry.as_str()))?
-            // grcov-excl-line
+            // grcov-excl-stop
             {
                 continue; // grcov-excl-line
             }
@@ -715,6 +712,8 @@ impl AuralTrainingConfig {
     /// Generates the six practical lessons and their exercises for the course.
     fn generate_lessons(
         course_manifest: &CourseManifest,
+        patterns: &[(String, Vec<AuralTrainingFile>)],
+        exercises: &[(String, Vec<AuralTrainingFile>)],
         course_root: &VfsPath,
         has_introduction: bool,
     ) -> Result<Vec<(LessonManifest, Vec<ExerciseManifest>)>> {
@@ -730,7 +729,22 @@ impl AuralTrainingConfig {
             (Material::Exercises, AuralTrainingLessonType::Reading),
             (Material::Exercises, AuralTrainingLessonType::Dictation),
         ] {
-            let exercises = Self::open_material_directory(course_root, material, lesson_type)?;
+            let files = match material {
+                Material::Patterns => patterns,
+                Material::Exercises => exercises,
+            };
+            let exercises = files
+                .iter()
+                .map(|(short_id, files)| {
+                    let asset = Self::generate_exercise_asset(
+                        short_id,
+                        material.folder(),
+                        files,
+                        lesson_type,
+                    )?;
+                    Ok((short_id.clone(), asset))
+                })
+                .collect::<Result<Vec<_>>>()?;
             let exercises = Self::normalize_exercises(exercises, &library_root, course_root)?;
             lessons.push(Self::generate_lesson(
                 course_manifest,
@@ -767,11 +781,17 @@ impl GenerateManifests for AuralTrainingConfig {
         let introduction = Self::generate_introduction_lesson(course_manifest, course_root)?;
         let has_introduction = introduction.is_some();
 
+        // Read and group the files in both material folders once.
+        let patterns = Self::open_material_directory(course_root, Material::Patterns)?;
+        let exercises = Self::open_material_directory(course_root, Material::Exercises)?;
+
         // Generate all the practical lessons. Lessons are generated even when a folder is empty so
         // that the dependencies between lessons remain intact as the course is being built.
         let mut lessons = introduction.into_iter().collect::<Vec<_>>();
         lessons.extend(Self::generate_lessons(
             course_manifest,
+            &patterns,
+            &exercises,
             course_root,
             has_introduction,
         )?);
