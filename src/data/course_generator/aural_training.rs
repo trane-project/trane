@@ -74,7 +74,7 @@ pub enum SolfegeSystem {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct AuralTrainingConfig {
     /// The preferred solfège system for this course. Some courses have a preference, such as
-    /// using movable do to develop functional hearing and transposition across keys.
+    /// using do-based minor to hear the tonic as do in both major and minor.
     preferred_solfege: Option<SolfegeSystem>,
 }
 
