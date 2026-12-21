@@ -320,6 +320,42 @@ impl AuralTrainingConfig {
         dependencies
     }
 
+    /// Returns the lessons superseded by a lesson. Reading supersedes imitation, dictation
+    /// supersedes reading, and exercises supersede the patterns lesson of the same type. Only
+    /// lessons from the same course are included.
+    fn lesson_superseded(
+        course_id: Ustr,
+        material: Material,
+        lesson_type: AuralTrainingLessonType,
+    ) -> Vec<Ustr> {
+        let mut superseded = Vec::new();
+
+        // Full exercises supersede the patterns lesson of the same type.
+        if material == Material::Exercises {
+            superseded.push(Self::lesson_id(course_id, Material::Patterns, lesson_type));
+        }
+
+        // Each lesson type supersedes the previous type, starting with imitation.
+        match lesson_type {
+            AuralTrainingLessonType::Imitation => {}
+            AuralTrainingLessonType::Reading => {
+                superseded.push(Self::lesson_id(
+                    course_id,
+                    material,
+                    AuralTrainingLessonType::Imitation,
+                ));
+            }
+            AuralTrainingLessonType::Dictation => {
+                superseded.push(Self::lesson_id(
+                    course_id,
+                    material,
+                    AuralTrainingLessonType::Reading,
+                ));
+            }
+        }
+        superseded
+    }
+
     /// Returns the name of a lesson for the given course, material, and type.
     fn lesson_name(
         course_manifest: &CourseManifest,
@@ -532,7 +568,7 @@ impl AuralTrainingConfig {
                 aural_training_dependencies,
             ),
             encompassed: vec![],
-            superseded: vec![],
+            superseded: Self::lesson_superseded(course_manifest.id, material, lesson_type),
             metadata: Some(BTreeMap::from([(
                 "aural_training_lesson".to_string(),
                 vec![format!("{}::{}", material.folder(), lesson_type.id())],
@@ -1300,11 +1336,49 @@ mod test {
                 Ustr::from("course::exercises::reading")
             ]
         );
+
+        // Verify the superseded lessons within the course.
+        assert!(
+            get_lesson(&generated, "course::introduction")
+                .superseded
+                .is_empty()
+        );
+        assert!(
+            get_lesson(&generated, "course::patterns::imitation")
+                .superseded
+                .is_empty()
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::reading").superseded,
+            vec![Ustr::from("course::patterns::imitation")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::dictation").superseded,
+            vec![Ustr::from("course::patterns::reading")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::imitation").superseded,
+            vec![Ustr::from("course::patterns::imitation")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::reading").superseded,
+            vec![
+                Ustr::from("course::patterns::reading"),
+                Ustr::from("course::exercises::imitation")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::dictation").superseded,
+            vec![
+                Ustr::from("course::patterns::dictation"),
+                Ustr::from("course::exercises::reading")
+            ]
+        );
         assert!(
             generated
                 .lessons
                 .iter()
-                .all(|(lesson, _)| lesson.superseded.is_empty() && lesson.encompassed.is_empty())
+                .all(|(lesson, _)| lesson.encompassed.is_empty())
         );
         Ok(())
     }
@@ -1371,11 +1445,50 @@ mod test {
                 Ustr::from("course::exercises::reading")
             ]
         );
+
+        // Dependencies from other courses do not become superseded lessons. Only lessons from the
+        // same course are superseded.
+        assert!(
+            get_lesson(&generated, "course::introduction")
+                .superseded
+                .is_empty()
+        );
+        assert!(
+            get_lesson(&generated, "course::patterns::imitation")
+                .superseded
+                .is_empty()
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::reading").superseded,
+            vec![Ustr::from("course::patterns::imitation")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::dictation").superseded,
+            vec![Ustr::from("course::patterns::reading")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::imitation").superseded,
+            vec![Ustr::from("course::patterns::imitation")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::reading").superseded,
+            vec![
+                Ustr::from("course::patterns::reading"),
+                Ustr::from("course::exercises::imitation")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::dictation").superseded,
+            vec![
+                Ustr::from("course::patterns::dictation"),
+                Ustr::from("course::exercises::reading")
+            ]
+        );
         assert!(
             generated
                 .lessons
                 .iter()
-                .all(|(lesson, _)| lesson.superseded.is_empty() && lesson.encompassed.is_empty())
+                .all(|(lesson, _)| lesson.encompassed.is_empty())
         );
         Ok(())
     }
