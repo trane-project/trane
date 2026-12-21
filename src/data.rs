@@ -13,7 +13,7 @@ use ustr::Ustr;
 use vfs::VfsPath;
 
 use crate::data::course_generator::{
-    aural_training::AuralTrainingConfig,
+    aural_training::{AuralTrainingConfig, AuralTrainingLessonType},
     knowledge_base::KnowledgeBaseConfig,
     literacy::{LiteracyConfig, LiteracyLessonType},
     transcription::{TranscriptionConfig, TranscriptionLink, TranscriptionPreferences},
@@ -737,6 +737,9 @@ pub enum ExerciseAsset {
 /// exercises that ask the student to perform a single line over a backing track.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AuralTrainingAsset {
+    /// The type of lesson for which the exercise is intended.
+    pub lesson_type: AuralTrainingLessonType,
+
     /// The path to the audio of the exercise.
     pub audio_path: String,
 
@@ -777,6 +780,7 @@ impl NormalizePaths for AuralTrainingAsset {
         };
 
         Ok(AuralTrainingAsset {
+            lesson_type: self.lesson_type,
             audio_path: normalize_path(library_root, manifest_root, &self.audio_path)?,
             score_path: normalize_path(library_root, manifest_root, &self.score_path)?,
             do_based_minor_path: normalize_optional(&self.do_based_minor_path)?,
@@ -1821,6 +1825,7 @@ mod test {
     /// Returns an aural training asset whose paths are all relative to the course root.
     fn full_aural_training_asset() -> AuralTrainingAsset {
         AuralTrainingAsset {
+            lesson_type: AuralTrainingLessonType::Reading,
             audio_path: "media/audio.mp3".to_string(),
             score_path: "media/score.png".to_string(),
             do_based_minor_path: Some("media/do.png".to_string()),
@@ -1913,8 +1918,10 @@ mod test {
         let deserialized: AuralTrainingAsset = serde_json::from_str(&serialized)?;
         assert_eq!(deserialized, asset);
 
-        let inline: AuralTrainingAsset =
-            serde_json::from_str(r#"{"audio_path":"audio.mp3","score_path":"score.png"}"#)?;
+        let inline: AuralTrainingAsset = serde_json::from_str(
+            r#"{"lesson_type":"Reading","audio_path":"audio.mp3","score_path":"score.png"}"#,
+        )?;
+        assert_eq!(inline.lesson_type, AuralTrainingLessonType::Reading);
         assert_eq!(inline.audio_path, "audio.mp3");
         assert_eq!(inline.score_path, "score.png");
         assert_eq!(inline.do_based_minor_path, None);

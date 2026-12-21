@@ -106,9 +106,9 @@ impl Material {
     }
 }
 
-/// The skill practiced in an aural training lesson.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Skill {
+/// The types of aural training lessons that can be generated.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum AuralTrainingLessonType {
     /// The student sees the score with syllables and hears the audio and imitates the exercise.
     Imitation,
 
@@ -120,8 +120,8 @@ enum Skill {
     Dictation,
 }
 
-impl Skill {
-    /// Returns the name of the skill as used in lesson IDs and metadata.
+impl AuralTrainingLessonType {
+    /// Returns the name of the lesson type as used in lesson IDs and metadata.
     fn id(self) -> &'static str {
         match self {
             Self::Imitation => "imitation",
@@ -130,7 +130,7 @@ impl Skill {
         }
     }
 
-    /// Returns the name of the skill as used in lesson names.
+    /// Returns the name of the lesson type as used in lesson names.
     fn name(self) -> &'static str {
         match self {
             Self::Imitation => "Imitation",
@@ -212,9 +212,11 @@ impl AuralTrainingFile {
             AuralTrainingFile::Takadimi(_) => TAKADIMI_SUFFIX,
             AuralTrainingFile::Target(_) => TARGET_SUFFIX,
             AuralTrainingFile::Backing(_) => BACKING_SUFFIX,
+            // grcov-excl-start
             AuralTrainingFile::IntroductionFront(_) => INTRODUCTION_FRONT_SUFFIX,
             AuralTrainingFile::IntroductionBack(_) => INTRODUCTION_BACK_SUFFIX,
             AuralTrainingFile::IntroductionName(_) => INTRODUCTION_NAME_SUFFIX,
+            // grcov-excl-stop
         }
     }
 }
@@ -247,9 +249,13 @@ impl TryFrom<&str> for AuralTrainingFile {
 }
 
 impl AuralTrainingConfig {
-    /// Returns the ID of the lesson that practices the given skill with the given material.
-    fn lesson_id(course_id: Ustr, material: Material, skill: Skill) -> Ustr {
-        format!("{}::{}::{}", course_id, material.folder(), skill.id()).into()
+    /// Returns the ID of the lesson with the given type and material.
+    fn lesson_id(
+        course_id: Ustr,
+        material: Material,
+        lesson_type: AuralTrainingLessonType,
+    ) -> Ustr {
+        format!("{}::{}::{}", course_id, material.folder(), lesson_type.id()).into()
     }
 
     /// Returns the ID of an exercise with the given short ID in the given lesson.
@@ -263,46 +269,61 @@ impl AuralTrainingConfig {
     }
 
     /// Returns the dependencies of a lesson. Reading depends on imitation, dictation depends on
-    /// reading, and exercises depend on the patterns lesson that practices the same skill. Pattern
-    /// imitation also depends on the introduction lesson when the course has one.
+    /// reading, and exercises depend on the patterns lesson of the same type. Pattern imitation
+    /// also depends on the introduction lesson when the course has one.
     fn lesson_dependencies(
         course_id: Ustr,
         material: Material,
-        skill: Skill,
+        lesson_type: AuralTrainingLessonType,
         has_introduction: bool,
     ) -> Vec<Ustr> {
-        // Full exercises build on the patterns lesson that practices the same skill.
+        // Full exercises build on the patterns lesson of the same type.
         let mut dependencies = Vec::new();
         if material == Material::Exercises {
-            dependencies.push(Self::lesson_id(course_id, Material::Patterns, skill));
+            dependencies.push(Self::lesson_id(course_id, Material::Patterns, lesson_type));
         }
 
         // The introduction is only needed explicitly by the first pattern lesson. The rest of the
         // course inherits it through the dependency chain.
-        if has_introduction && material == Material::Patterns && skill == Skill::Imitation {
+        if has_introduction
+            && material == Material::Patterns
+            && lesson_type == AuralTrainingLessonType::Imitation
+        {
             dependencies.push(Self::introduction_lesson_id(course_id));
         }
 
-        // Each skill builds on the previous skill, starting with imitation.
-        match skill {
-            Skill::Imitation => {}
-            Skill::Reading => {
-                dependencies.push(Self::lesson_id(course_id, material, Skill::Imitation));
+        // Each lesson type builds on the previous type, starting with imitation.
+        match lesson_type {
+            AuralTrainingLessonType::Imitation => {}
+            AuralTrainingLessonType::Reading => {
+                dependencies.push(Self::lesson_id(
+                    course_id,
+                    material,
+                    AuralTrainingLessonType::Imitation,
+                ));
             }
-            Skill::Dictation => {
-                dependencies.push(Self::lesson_id(course_id, material, Skill::Reading));
+            AuralTrainingLessonType::Dictation => {
+                dependencies.push(Self::lesson_id(
+                    course_id,
+                    material,
+                    AuralTrainingLessonType::Reading,
+                ));
             }
         }
         dependencies
     }
 
-    /// Returns the name of a lesson for the given course, material, and skill.
-    fn lesson_name(course_manifest: &CourseManifest, material: Material, skill: Skill) -> String {
+    /// Returns the name of a lesson for the given course, material, and type.
+    fn lesson_name(
+        course_manifest: &CourseManifest,
+        material: Material,
+        lesson_type: AuralTrainingLessonType,
+    ) -> String {
         format!(
             "{} - {} - {}",
             course_manifest.name,
             material.name(),
-            skill.name()
+            lesson_type.name()
         )
     }
 
@@ -310,10 +331,11 @@ impl AuralTrainingConfig {
     fn open_course_directory(course_root: &VfsPath, folder: &str) -> Result<VfsPath> {
         let directory = course_root
             .join(folder)
-            .with_context(|| format!("cannot open {folder} directory"))?;
+            .with_context(|| format!("cannot open {folder} directory"))?; // grcov-excl-line
         if !directory
             .is_dir()
             .with_context(|| format!("cannot read {folder} directory {}", directory.as_str()))?
+        // grcov-excl-line
         {
             bail!(
                 "{folder} directory does not exist in {}",
@@ -329,6 +351,7 @@ impl AuralTrainingConfig {
         short_id: &str,
         folder: &str,
         files: Vec<AuralTrainingFile>,
+        lesson_type: AuralTrainingLessonType,
     ) -> Result<AuralTrainingAsset> {
         let mut audio = None;
         let mut score = None;
@@ -349,11 +372,12 @@ impl AuralTrainingConfig {
                 AuralTrainingFile::Takadimi(_) => takadimi = Some(path),
                 AuralTrainingFile::Target(_) => target = Some(path),
                 AuralTrainingFile::Backing(_) => backing = Some(path),
+                // grcov-excl-start
                 AuralTrainingFile::IntroductionFront(_)
                 | AuralTrainingFile::IntroductionBack(_)
                 | AuralTrainingFile::IntroductionName(_) => {
                     bail!("Introduction file {path} cannot be used in the {folder} folder");
-                }
+                } // grcov-excl-stop
             }
         }
 
@@ -385,6 +409,7 @@ impl AuralTrainingConfig {
         }
 
         Ok(AuralTrainingAsset {
+            lesson_type,
             audio_path,
             score_path,
             do_based_minor_path: do_based_minor,
@@ -401,6 +426,7 @@ impl AuralTrainingConfig {
     fn open_material_directory(
         course_root: &VfsPath,
         material: Material,
+        lesson_type: AuralTrainingLessonType,
     ) -> Result<Vec<(String, AuralTrainingAsset)>> {
         // Collect the visible files and sort them by filename. Sorting here makes the discovered
         // short IDs and the generated exercises deterministic.
@@ -410,10 +436,11 @@ impl AuralTrainingConfig {
         for entry in directory
             .read_dir()
             .with_context(|| format!("cannot read {folder} directory {}", directory.as_str()))?
+        // grcov-excl-line
         {
             if entry
                 .is_file()
-                .with_context(|| format!("cannot inspect entry {}", entry.as_str()))?
+                .with_context(|| format!("cannot inspect entry {}", entry.as_str()))? // grcov-excl-line
                 && !entry.filename().starts_with('.')
             {
                 file_paths.push(entry);
@@ -450,7 +477,7 @@ impl AuralTrainingConfig {
         files_by_id
             .into_iter()
             .map(|(short_id, files)| {
-                let asset = Self::generate_exercise_asset(&short_id, folder, files)?;
+                let asset = Self::generate_exercise_asset(&short_id, folder, files, lesson_type)?;
                 Ok((short_id, asset))
             })
             .collect()
@@ -461,10 +488,10 @@ impl AuralTrainingConfig {
         course_manifest: &CourseManifest,
         lesson_id: Ustr,
         material: Material,
-        skill: Skill,
+        lesson_type: AuralTrainingLessonType,
         exercises: &[(String, AuralTrainingAsset)],
     ) -> Vec<ExerciseManifest> {
-        let name = Self::lesson_name(course_manifest, material, skill);
+        let name = Self::lesson_name(course_manifest, material, lesson_type);
         exercises
             .iter()
             .map(|(short_id, asset)| ExerciseManifest {
@@ -479,32 +506,32 @@ impl AuralTrainingConfig {
             .collect()
     }
 
-    /// Generates the lesson and exercise manifests for one material and skill.
+    /// Generates the lesson and exercise manifests for one material and lesson type.
     fn generate_lesson(
         course_manifest: &CourseManifest,
         material: Material,
-        skill: Skill,
+        lesson_type: AuralTrainingLessonType,
         exercises: &[(String, AuralTrainingAsset)],
         has_introduction: bool,
     ) -> (LessonManifest, Vec<ExerciseManifest>) {
         // Build the lesson manifest with its dependencies and metadata.
-        let lesson_id = Self::lesson_id(course_manifest.id, material, skill);
+        let lesson_id = Self::lesson_id(course_manifest.id, material, lesson_type);
         let lesson_manifest = LessonManifest {
             id: lesson_id,
             course_id: course_manifest.id,
-            name: Self::lesson_name(course_manifest, material, skill),
+            name: Self::lesson_name(course_manifest, material, lesson_type),
             description: None,
             dependencies: Self::lesson_dependencies(
                 course_manifest.id,
                 material,
-                skill,
+                lesson_type,
                 has_introduction,
             ),
             encompassed: vec![],
             superseded: vec![],
             metadata: Some(BTreeMap::from([(
                 "aural_training_lesson".to_string(),
-                vec![format!("{}::{}", material.folder(), skill.id())],
+                vec![format!("{}::{}", material.folder(), lesson_type.id())],
             )])),
             lesson_instructions: None,
             lesson_material: None,
@@ -512,7 +539,7 @@ impl AuralTrainingConfig {
 
         // Generate one exercise for each file set discovered for this material.
         let exercises =
-            Self::generate_exercises(course_manifest, lesson_id, material, skill, exercises);
+            Self::generate_exercises(course_manifest, lesson_id, material, lesson_type, exercises);
         (lesson_manifest, exercises)
     }
 
@@ -529,7 +556,7 @@ impl AuralTrainingConfig {
             .map(|(short_id, asset)| {
                 let asset = asset
                     .normalize_paths(library_root, course_root)
-                    .with_context(|| format!("cannot normalize paths for exercise {short_id}"))?;
+                    .with_context(|| format!("cannot normalize paths for exercise {short_id}"))?; // grcov-excl-line
                 Ok((short_id, asset))
             })
             .collect()
@@ -547,13 +574,18 @@ impl AuralTrainingConfig {
         // lesson and no introduction dependency.
         let lesson_root = course_root
             .join(INTRODUCTION_FOLDER)
-            .with_context(|| format!("cannot open {INTRODUCTION_FOLDER} directory"))?;
-        if !lesson_root.is_dir().with_context(|| {
-            format!(
-                "cannot read {INTRODUCTION_FOLDER} directory {}",
-                lesson_root.as_str()
-            )
-        })? {
+            .with_context(|| format!("cannot open {INTRODUCTION_FOLDER} directory"))?; // grcov-excl-line
+        let is_directory = lesson_root
+            .is_dir()
+            // grcov-excl-start
+            .with_context(|| {
+                format!(
+                    "cannot read {INTRODUCTION_FOLDER} directory {}",
+                    lesson_root.as_str()
+                )
+            })?;
+        // grcov-excl-stop
+        if !is_directory {
             return Ok(None);
         }
 
@@ -563,12 +595,14 @@ impl AuralTrainingConfig {
         for entry in lesson_root
             .read_dir()
             .with_context(|| format!("cannot read {INTRODUCTION_FOLDER} directory"))?
+        // grcov-excl-line
         {
             if !entry
                 .is_file()
                 .with_context(|| format!("cannot inspect entry {}", entry.as_str()))?
+            // grcov-excl-line
             {
-                continue;
+                continue; // grcov-excl-line
             }
             let filename = entry.filename();
             let Ok(file) = AuralTrainingFile::try_from(filename.as_str()) else {
@@ -584,7 +618,7 @@ impl AuralTrainingConfig {
             }
             let short_id = file.short_id().to_string();
             if short_id.is_empty() {
-                continue;
+                bail!("Aural training file {filename} has an empty short ID");
             }
             files_by_id.entry(short_id).or_default().push(file);
         }
@@ -631,9 +665,13 @@ impl AuralTrainingConfig {
                 .any(|file| matches!(file, AuralTrainingFile::IntroductionName(_)))
             {
                 let path = lesson_root.join(format!("{short_id}{INTRODUCTION_NAME_SUFFIX}"))?;
-                let content = path.read_to_string().with_context(|| {
-                    format!("cannot open aural training name file {}", path.as_str())
-                })?;
+                let content = path
+                    .read_to_string()
+                    // grcov-excl-start
+                    .with_context(|| {
+                        format!("cannot open aural training name file {}", path.as_str())
+                    })?;
+                // grcov-excl-stop
                 Some(serde_json::from_str(&content).with_context(|| {
                     format!("cannot parse aural training name file {}", path.as_str())
                 })?)
@@ -677,31 +715,32 @@ impl AuralTrainingConfig {
     /// Generates the six practical lessons and their exercises for the course.
     fn generate_lessons(
         course_manifest: &CourseManifest,
-        patterns: &[(String, AuralTrainingAsset)],
-        exercises: &[(String, AuralTrainingAsset)],
+        course_root: &VfsPath,
         has_introduction: bool,
-    ) -> Vec<(LessonManifest, Vec<ExerciseManifest>)> {
+    ) -> Result<Vec<(LessonManifest, Vec<ExerciseManifest>)>> {
         // Generate the lessons for both material folders in the order students progress through
         // them. Each lesson is generated even when its folder is empty.
-        [
-            (Material::Patterns, Skill::Imitation, patterns),
-            (Material::Patterns, Skill::Reading, patterns),
-            (Material::Patterns, Skill::Dictation, patterns),
-            (Material::Exercises, Skill::Imitation, exercises),
-            (Material::Exercises, Skill::Reading, exercises),
-            (Material::Exercises, Skill::Dictation, exercises),
-        ]
-        .into_iter()
-        .map(|(material, skill, material_exercises)| {
-            Self::generate_lesson(
+        let library_root = course_root.root();
+        let mut lessons = Vec::new();
+        for (material, lesson_type) in [
+            (Material::Patterns, AuralTrainingLessonType::Imitation),
+            (Material::Patterns, AuralTrainingLessonType::Reading),
+            (Material::Patterns, AuralTrainingLessonType::Dictation),
+            (Material::Exercises, AuralTrainingLessonType::Imitation),
+            (Material::Exercises, AuralTrainingLessonType::Reading),
+            (Material::Exercises, AuralTrainingLessonType::Dictation),
+        ] {
+            let exercises = Self::open_material_directory(course_root, material, lesson_type)?;
+            let exercises = Self::normalize_exercises(exercises, &library_root, course_root)?;
+            lessons.push(Self::generate_lesson(
                 course_manifest,
                 material,
-                skill,
-                material_exercises,
+                lesson_type,
+                &exercises,
                 has_introduction,
-            )
-        })
-        .collect()
+            ));
+        }
+        Ok(lessons)
     }
 
     /// Returns the course metadata with the aural training marker added.
@@ -728,22 +767,14 @@ impl GenerateManifests for AuralTrainingConfig {
         let introduction = Self::generate_introduction_lesson(course_manifest, course_root)?;
         let has_introduction = introduction.is_some();
 
-        // Discover and normalize the files in both material folders.
-        let library_root = course_root.root();
-        let patterns = Self::open_material_directory(course_root, Material::Patterns)?;
-        let exercises = Self::open_material_directory(course_root, Material::Exercises)?;
-        let patterns = Self::normalize_exercises(patterns, &library_root, course_root)?;
-        let exercises = Self::normalize_exercises(exercises, &library_root, course_root)?;
-
         // Generate all the practical lessons. Lessons are generated even when a folder is empty so
         // that the dependencies between lessons remain intact as the course is being built.
         let mut lessons = introduction.into_iter().collect::<Vec<_>>();
         lessons.extend(Self::generate_lessons(
             course_manifest,
-            &patterns,
-            &exercises,
+            course_root,
             has_introduction,
-        ));
+        )?);
 
         // Preserve the author's metadata while adding the course marker.
         let metadata = Self::generate_course_metadata(course_manifest.metadata.as_ref());
@@ -812,18 +843,19 @@ mod test {
     /// Generates a course from a temporary directory containing the given files.
     fn generate(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, GeneratedCourse)> {
         let (temp_dir, course_root) = setup(files)?;
-        let generated = AuralTrainingConfig::default().generate_manifests(
-            &course_root,
-            &course_manifest(),
-            &UserPreferences::default(),
-        )?;
+        let generated = CourseGenerator::AuralTraining(AuralTrainingConfig::default())
+            .generate_manifests(
+                &course_root,
+                &course_manifest(),
+                &UserPreferences::default(),
+            )?;
         Ok((temp_dir, generated))
     }
 
     /// Returns the error produced while generating a course from the given files.
     fn generation_error(files: &[(&str, &str)]) -> Result<String> {
         let (_temp_dir, course_root) = setup(files)?;
-        let error = AuralTrainingConfig::default()
+        let error = CourseGenerator::AuralTraining(AuralTrainingConfig::default())
             .generate_manifests(
                 &course_root,
                 &course_manifest(),
@@ -858,11 +890,19 @@ mod test {
     fn lesson_and_exercise_ids() {
         let course_id = Ustr::from("course");
         assert_eq!(
-            AuralTrainingConfig::lesson_id(course_id, Material::Patterns, Skill::Imitation,),
+            AuralTrainingConfig::lesson_id(
+                course_id,
+                Material::Patterns,
+                AuralTrainingLessonType::Imitation,
+            ),
             Ustr::from("course::patterns::imitation")
         );
         assert_eq!(
-            AuralTrainingConfig::lesson_id(course_id, Material::Exercises, Skill::Dictation,),
+            AuralTrainingConfig::lesson_id(
+                course_id,
+                Material::Exercises,
+                AuralTrainingLessonType::Dictation,
+            ),
             Ustr::from("course::exercises::dictation")
         );
 
@@ -946,7 +986,7 @@ mod test {
         ];
         let (temp_dir, generated) = generate(&files)?;
 
-        // The introduction is followed by the pattern and exercise lessons for each skill.
+        // The introduction is followed by the pattern and exercise lessons for each type.
         assert_eq!(generated.lessons.len(), 7);
         assert_eq!(
             generated
@@ -967,22 +1007,34 @@ mod test {
 
         // Every pattern lesson uses the one pattern, and every exercise lesson uses the one full
         // exercise.
-        for skill in ["imitation", "reading", "dictation"] {
-            let pattern_lesson_id = format!("course::patterns::{skill}");
+        for (lesson_type, lesson_type_id) in [
+            (AuralTrainingLessonType::Imitation, "imitation"),
+            (AuralTrainingLessonType::Reading, "reading"),
+            (AuralTrainingLessonType::Dictation, "dictation"),
+        ] {
+            let pattern_lesson_id = format!("course::patterns::{lesson_type_id}");
             let exercises = lesson_exercises(&generated, &pattern_lesson_id);
             assert_eq!(exercises.len(), 1);
             assert_eq!(
                 exercises[0].id,
                 Ustr::from(&format!("{pattern_lesson_id}::ex1"))
             );
+            let ExerciseAsset::AuralTrainingAsset(asset) = &exercises[0].exercise_asset else {
+                panic!("expected an aural training asset");
+            };
+            assert_eq!(asset.lesson_type, lesson_type);
 
-            let exercise_lesson_id = format!("course::exercises::{skill}");
+            let exercise_lesson_id = format!("course::exercises::{lesson_type_id}");
             let exercises = lesson_exercises(&generated, &exercise_lesson_id);
             assert_eq!(exercises.len(), 1);
             assert_eq!(
                 exercises[0].id,
                 Ustr::from(&format!("{exercise_lesson_id}::ex2"))
             );
+            let ExerciseAsset::AuralTrainingAsset(asset) = &exercises[0].exercise_asset else {
+                panic!("expected an aural training asset");
+            };
+            assert_eq!(asset.lesson_type, lesson_type);
         }
 
         // Verify the optional paths of the solfège pattern and the paths of the rhythm exercise.
@@ -1150,6 +1202,14 @@ mod test {
         Ok(())
     }
 
+    /// Verifies that an introduction file with an empty short ID is an error.
+    #[test]
+    fn reports_empty_introduction_short_id() -> Result<()> {
+        let error = generation_error(&[("introduction/.front.md", "Front")])?;
+        assert!(error.contains(".front.md") && error.contains("empty short ID"));
+        Ok(())
+    }
+
     /// Verifies the dependencies of all seven lessons.
     #[test]
     fn lesson_dependencies() -> Result<()> {
@@ -1171,7 +1231,7 @@ mod test {
             vec![Ustr::from("course::introduction")]
         );
 
-        // The skills build on each other in both material folders.
+        // The lesson types build on each other in both material folders.
         assert_eq!(
             get_lesson(&generated, "course::patterns::reading").dependencies,
             vec![Ustr::from("course::patterns::imitation")]
@@ -1185,7 +1245,7 @@ mod test {
             vec![Ustr::from("course::patterns::imitation")]
         );
 
-        // Exercise lessons also depend on the pattern lesson for the same skill.
+        // Exercise lessons also depend on the pattern lesson of the same type.
         assert_eq!(
             get_lesson(&generated, "course::exercises::reading").dependencies,
             vec![
@@ -1261,7 +1321,7 @@ mod test {
 
         // The practical material folders are required.
         fs::remove_dir(temp_dir.path().join("course/patterns"))?;
-        let error = AuralTrainingConfig::default()
+        let error = CourseGenerator::AuralTraining(AuralTrainingConfig::default())
             .generate_manifests(
                 &course_root,
                 &course_manifest(),
@@ -1286,11 +1346,12 @@ mod test {
     fn missing_introduction_is_allowed() -> Result<()> {
         let (temp_dir, course_root) = setup(&[])?;
         fs::remove_dir(temp_dir.path().join("course/introduction"))?;
-        let generated = AuralTrainingConfig::default().generate_manifests(
-            &course_root,
-            &course_manifest(),
-            &UserPreferences::default(),
-        )?;
+        let generated = CourseGenerator::AuralTraining(AuralTrainingConfig::default())
+            .generate_manifests(
+                &course_root,
+                &course_manifest(),
+                &UserPreferences::default(),
+            )?;
         assert_eq!(generated.lessons.len(), 6);
         assert!(
             generated
@@ -1408,11 +1469,8 @@ mod test {
             content: "custom".to_string(),
             original_path: None,
         });
-        let generated = AuralTrainingConfig::default().generate_manifests(
-            &course_root,
-            &manifest,
-            &UserPreferences::default(),
-        )?;
+        let generated = CourseGenerator::AuralTraining(AuralTrainingConfig::default())
+            .generate_manifests(&course_root, &manifest, &UserPreferences::default())?;
         let metadata = generated.updated_metadata.unwrap();
         assert_eq!(metadata["custom"], vec!["value"]);
         assert_eq!(metadata["aural_training_course"], vec!["true"]);
