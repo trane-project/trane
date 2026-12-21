@@ -13,6 +13,7 @@ use ustr::Ustr;
 use vfs::VfsPath;
 
 use crate::data::course_generator::{
+    aural_training::{AuralTrainingConfig, AuralTrainingLessonType},
     knowledge_base::KnowledgeBaseConfig,
     literacy::{LiteracyConfig, LiteracyLessonType},
     transcription::{TranscriptionConfig, TranscriptionLink, TranscriptionPreferences},
@@ -328,6 +329,9 @@ pub enum CourseGenerator {
 
     /// The configuration for generating a transcription course.
     Transcription(TranscriptionConfig),
+
+    /// The configuration for generating an aural training course.
+    AuralTraining(AuralTrainingConfig),
 }
 //>@course-generator
 
@@ -370,6 +374,9 @@ impl GenerateManifests for CourseGenerator {
                 config.generate_manifests(course_root, course_manifest, preferences)
             }
             CourseGenerator::Transcription(config) => {
+                config.generate_manifests(course_root, course_manifest, preferences)
+            }
+            CourseGenerator::AuralTraining(config) => {
                 config.generate_manifests(course_root, course_manifest, preferences)
             }
         }
@@ -692,6 +699,9 @@ pub enum ExerciseAsset {
         exceptions: Vec<(String, Option<String>, Option<String>)>,
     },
 
+    /// An asset for an aural training exercise.
+    AuralTrainingAsset(AuralTrainingAsset),
+
     /// An asset which stores a link to a SoundSlice.
     SoundSliceAsset {
         /// The link to the SoundSlice asset.
@@ -720,6 +730,93 @@ pub enum ExerciseAsset {
         #[serde(default)]
         external_link: Option<TranscriptionLink>,
     },
+}
+
+/// The files used by an aural training exercise. The audio and clean score are always present.
+/// The remaining files are optional and represent alternative scores or audio tracks for
+/// exercises that ask the student to perform a single line over a backing track.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct AuralTrainingAsset {
+    /// The type of lesson for which the exercise is intended.
+    pub lesson_type: AuralTrainingLessonType,
+
+    /// The path to the audio of the exercise.
+    pub audio_path: String,
+
+    /// The path to the clean score of the exercise, without solfège or rhythm syllables.
+    pub score_path: String,
+
+    /// The path to the score with movable do solfège using the do-based minor convention.
+    #[serde(default)]
+    pub do_based_minor_path: Option<String>,
+
+    /// The path to the score with movable do solfège using the la-based minor convention.
+    #[serde(default)]
+    pub la_based_minor_path: Option<String>,
+
+    /// The path to the score with fixed do solfège.
+    #[serde(default)]
+    pub fixed_do_path: Option<String>,
+
+    /// The path to the score with takadimi rhythm syllables.
+    #[serde(default)]
+    pub takadimi_path: Option<String>,
+
+    /// The path to the audio containing only the line the student has to perform.
+    #[serde(default)]
+    pub target_path: Option<String>,
+
+    /// The path to the backing track with the line the student has to perform removed.
+    #[serde(default)]
+    pub backing_path: Option<String>,
+}
+
+impl NormalizePaths for AuralTrainingAsset {
+    fn normalize_paths(&self, library_root: &VfsPath, manifest_root: &VfsPath) -> Result<Self> {
+        let normalize_optional = |path: &Option<String>| {
+            path.as_ref()
+                .map(|path| normalize_path(library_root, manifest_root, path))
+                .transpose()
+        };
+
+        Ok(AuralTrainingAsset {
+            lesson_type: self.lesson_type,
+            audio_path: normalize_path(library_root, manifest_root, &self.audio_path)?,
+            score_path: normalize_path(library_root, manifest_root, &self.score_path)?,
+            do_based_minor_path: normalize_optional(&self.do_based_minor_path)?,
+            la_based_minor_path: normalize_optional(&self.la_based_minor_path)?,
+            fixed_do_path: normalize_optional(&self.fixed_do_path)?,
+            takadimi_path: normalize_optional(&self.takadimi_path)?,
+            target_path: normalize_optional(&self.target_path)?,
+            backing_path: normalize_optional(&self.backing_path)?,
+        })
+    }
+}
+
+impl VerifyPaths for AuralTrainingAsset {
+    fn verify_paths(&self, root: &VfsPath) -> Result<bool> {
+        let mut paths = vec![self.audio_path.as_str(), self.score_path.as_str()];
+        for path in [
+            &self.do_based_minor_path,
+            &self.la_based_minor_path,
+            &self.fixed_do_path,
+            &self.takadimi_path,
+            &self.target_path,
+            &self.backing_path,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            paths.push(path);
+        }
+
+        for path in paths {
+            if !root.join(path)?.is_file()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl NormalizePaths for ExerciseAsset {
@@ -770,6 +867,9 @@ impl NormalizePaths for ExerciseAsset {
             ExerciseAsset::LiteracyAsset { .. } | ExerciseAsset::TranscriptionAsset { .. } => {
                 Ok(self.clone()) // grcov-excl-line
             }
+            ExerciseAsset::AuralTrainingAsset(asset) => Ok(ExerciseAsset::AuralTrainingAsset(
+                asset.normalize_paths(library_root, manifest_root)?,
+            )),
             ExerciseAsset::SoundSliceAsset {
                 link,
                 description,
@@ -811,6 +911,7 @@ impl VerifyPaths for ExerciseAsset {
             ExerciseAsset::LiteracyAsset { .. } | ExerciseAsset::TranscriptionAsset { .. } => {
                 Ok(true)
             }
+            ExerciseAsset::AuralTrainingAsset(asset) => asset.verify_paths(root),
             ExerciseAsset::SoundSliceAsset { backup, .. } => match backup {
                 None => Ok(true),
                 Some(path) => {
@@ -1719,5 +1820,116 @@ mod test {
             weight: 1.0,
         };
         assert_eq!(reward, reward.clone());
+    }
+
+    /// Returns an aural training asset whose paths are all relative to the course root.
+    fn full_aural_training_asset() -> AuralTrainingAsset {
+        AuralTrainingAsset {
+            lesson_type: AuralTrainingLessonType::Reading,
+            audio_path: "media/audio.mp3".to_string(),
+            score_path: "media/score.png".to_string(),
+            do_based_minor_path: Some("media/do.png".to_string()),
+            la_based_minor_path: Some("media/la.png".to_string()),
+            fixed_do_path: Some("media/fixed.png".to_string()),
+            takadimi_path: None,
+            target_path: Some("media/target.mp3".to_string()),
+            backing_path: Some("media/backing.mp3".to_string()),
+        }
+    }
+
+    /// Verifies that all required and optional aural training paths are normalized and verified.
+    #[test]
+    fn aural_training_asset_paths() -> Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        let course_dir = temp_dir.path().join("course");
+        let media_dir = course_dir.join("media");
+        std::fs::create_dir_all(&media_dir)?;
+        for file in [
+            "audio.mp3",
+            "score.png",
+            "do.png",
+            "la.png",
+            "fixed.png",
+            "target.mp3",
+            "backing.mp3",
+        ] {
+            std::fs::write(media_dir.join(file), "contents")?;
+        }
+
+        let library_root = VfsPath::new(vfs::PhysicalFS::new(temp_dir.path()));
+        let course_root = library_root.join("course")?;
+        let asset = ExerciseAsset::AuralTrainingAsset(full_aural_training_asset());
+        let normalized = asset.normalize_paths(&library_root, &course_root)?;
+        let ExerciseAsset::AuralTrainingAsset(normalized_asset) = &normalized else {
+            panic!("expected an aural training asset");
+        };
+        assert_eq!(normalized_asset.audio_path, "course/media/audio.mp3");
+        assert_eq!(normalized_asset.score_path, "course/media/score.png");
+        assert_eq!(
+            normalized_asset.do_based_minor_path.as_deref(),
+            Some("course/media/do.png")
+        );
+        assert_eq!(
+            normalized_asset.la_based_minor_path.as_deref(),
+            Some("course/media/la.png")
+        );
+        assert_eq!(
+            normalized_asset.fixed_do_path.as_deref(),
+            Some("course/media/fixed.png")
+        );
+        assert_eq!(normalized_asset.takadimi_path, None);
+        assert_eq!(
+            normalized_asset.target_path.as_deref(),
+            Some("course/media/target.mp3")
+        );
+        assert_eq!(
+            normalized_asset.backing_path.as_deref(),
+            Some("course/media/backing.mp3")
+        );
+        assert!(normalized.verify_paths(&library_root)?);
+
+        // A missing optional file makes the asset invalid.
+        std::fs::remove_file(media_dir.join("fixed.png"))?;
+        assert!(!normalized.verify_paths(&library_root)?);
+        Ok(())
+    }
+
+    /// Verifies that normalization rejects an escaping aural training asset path.
+    #[test]
+    fn aural_training_asset_rejects_escaping_path() -> Result<()> {
+        let root = VfsPath::new(vfs::MemoryFS::new());
+        let library_root = root.join("library")?;
+        let course_root = library_root.join("course")?;
+        let mut asset = full_aural_training_asset();
+        asset.fixed_do_path = Some("../../outside".to_string());
+        assert!(
+            ExerciseAsset::AuralTrainingAsset(asset)
+                .normalize_paths(&library_root, &course_root)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    /// Verifies serializing an aural training asset and deserializing one without optional fields.
+    #[test]
+    fn aural_training_asset_without_optional_fields() -> Result<()> {
+        let asset = full_aural_training_asset();
+        let serialized = serde_json::to_string(&asset)?;
+        let deserialized: AuralTrainingAsset = serde_json::from_str(&serialized)?;
+        assert_eq!(deserialized, asset);
+
+        let inline: AuralTrainingAsset = serde_json::from_str(
+            r#"{"lesson_type":"Reading","audio_path":"audio.mp3","score_path":"score.png"}"#,
+        )?;
+        assert_eq!(inline.lesson_type, AuralTrainingLessonType::Reading);
+        assert_eq!(inline.audio_path, "audio.mp3");
+        assert_eq!(inline.score_path, "score.png");
+        assert_eq!(inline.do_based_minor_path, None);
+        assert_eq!(inline.la_based_minor_path, None);
+        assert_eq!(inline.fixed_do_path, None);
+        assert_eq!(inline.takadimi_path, None);
+        assert_eq!(inline.target_path, None);
+        assert_eq!(inline.backing_path, None);
+        Ok(())
     }
 }
