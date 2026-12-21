@@ -803,14 +803,16 @@ mod test {
             metadata: None,
             course_material: None,
             course_instructions: None,
-            generator_config: Some(CourseGenerator::AuralTraining(AuralTrainingConfig {})),
+            generator_config: Some(CourseGenerator::AuralTraining(
+                AuralTrainingConfig::default(),
+            )),
         }
     }
 
     /// Generates a course from a temporary directory containing the given files.
     fn generate(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, GeneratedCourse)> {
         let (temp_dir, course_root) = setup(files)?;
-        let generated = AuralTrainingConfig {}.generate_manifests(
+        let generated = AuralTrainingConfig::default().generate_manifests(
             &course_root,
             &course_manifest(),
             &UserPreferences::default(),
@@ -821,7 +823,7 @@ mod test {
     /// Returns the error produced while generating a course from the given files.
     fn generation_error(files: &[(&str, &str)]) -> Result<String> {
         let (_temp_dir, course_root) = setup(files)?;
-        let error = AuralTrainingConfig {}
+        let error = AuralTrainingConfig::default()
             .generate_manifests(
                 &course_root,
                 &course_manifest(),
@@ -1259,7 +1261,7 @@ mod test {
 
         // The practical material folders are required.
         fs::remove_dir(temp_dir.path().join("course/patterns"))?;
-        let error = AuralTrainingConfig {}
+        let error = AuralTrainingConfig::default()
             .generate_manifests(
                 &course_root,
                 &course_manifest(),
@@ -1284,7 +1286,7 @@ mod test {
     fn missing_introduction_is_allowed() -> Result<()> {
         let (temp_dir, course_root) = setup(&[])?;
         fs::remove_dir(temp_dir.path().join("course/introduction"))?;
-        let generated = AuralTrainingConfig {}.generate_manifests(
+        let generated = AuralTrainingConfig::default().generate_manifests(
             &course_root,
             &course_manifest(),
             &UserPreferences::default(),
@@ -1406,7 +1408,7 @@ mod test {
             content: "custom".to_string(),
             original_path: None,
         });
-        let generated = AuralTrainingConfig {}.generate_manifests(
+        let generated = AuralTrainingConfig::default().generate_manifests(
             &course_root,
             &manifest,
             &UserPreferences::default(),
