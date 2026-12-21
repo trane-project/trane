@@ -10,6 +10,7 @@
 use anyhow::{Context, Error, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use strum::Display;
 use ustr::Ustr;
 use vfs::VfsPath;
 
@@ -73,6 +74,11 @@ pub enum SolfegeSystem {
 /// The configuration used to generate an aural training course.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct AuralTrainingConfig {
+    /// The dependencies on other aural training courses. Specifying these dependencies here instead
+    /// of the [CourseManifest] allows Trane to generate more fine-grained dependencies.
+    #[serde(default)]
+    pub aural_training_dependencies: Vec<Ustr>,
+
     /// The preferred solfège system for this course. Some courses have a preference, such as
     /// using do-based minor to hear the tonic as do in both major and minor.
     pub preferred_solfege: Option<SolfegeSystem>,
@@ -107,7 +113,7 @@ impl Material {
 }
 
 /// The types of aural training lessons that can be generated.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Display, Eq, PartialEq, Serialize)]
 pub enum AuralTrainingLessonType {
     /// The student sees the score with syllables and hears the audio and imitates the exercise.
     Imitation,
@@ -266,27 +272,30 @@ impl AuralTrainingConfig {
         format!("{course_id}::{INTRODUCTION_FOLDER}").into()
     }
 
-    /// Returns the dependencies of a lesson. Reading depends on imitation, dictation depends on
-    /// reading, and exercises depend on the patterns lesson of the same type. Pattern imitation
-    /// also depends on the introduction lesson when the course has one.
+    /// Returns the dependencies of a lesson. Each lesson depends on the same lesson of the courses
+    /// listed in the aural training dependencies. Reading depends on imitation, dictation depends
+    /// on reading, and exercises depend on the patterns lesson of the same type. Pattern imitation
+    /// also depends on the introduction lesson.
     fn lesson_dependencies(
         course_id: Ustr,
         material: Material,
         lesson_type: AuralTrainingLessonType,
-        has_introduction: bool,
+        aural_training_dependencies: &[Ustr],
     ) -> Vec<Ustr> {
+        // Depend on the same lesson of every aural training course listed as a dependency.
+        let mut dependencies = aural_training_dependencies
+            .iter()
+            .map(|id| Self::lesson_id(*id, material, lesson_type))
+            .collect::<Vec<_>>();
+
         // Full exercises build on the patterns lesson of the same type.
-        let mut dependencies = Vec::new();
         if material == Material::Exercises {
             dependencies.push(Self::lesson_id(course_id, Material::Patterns, lesson_type));
         }
 
         // The introduction is only needed explicitly by the first pattern lesson. The rest of the
         // course inherits it through the dependency chain.
-        if has_introduction
-            && material == Material::Patterns
-            && lesson_type == AuralTrainingLessonType::Imitation
-        {
+        if material == Material::Patterns && lesson_type == AuralTrainingLessonType::Imitation {
             dependencies.push(Self::introduction_lesson_id(course_id));
         }
 
@@ -507,7 +516,7 @@ impl AuralTrainingConfig {
         material: Material,
         lesson_type: AuralTrainingLessonType,
         exercises: &[(String, AuralTrainingAsset)],
-        has_introduction: bool,
+        aural_training_dependencies: &[Ustr],
     ) -> (LessonManifest, Vec<ExerciseManifest>) {
         // Build the lesson manifest with its dependencies and metadata.
         let lesson_id = Self::lesson_id(course_manifest.id, material, lesson_type);
@@ -520,7 +529,7 @@ impl AuralTrainingConfig {
                 course_manifest.id,
                 material,
                 lesson_type,
-                has_introduction,
+                aural_training_dependencies,
             ),
             encompassed: vec![],
             superseded: vec![],
@@ -560,15 +569,39 @@ impl AuralTrainingConfig {
     }
 
     /// Generates the introduction lesson and its flashcards from the introduction folder when it
-    /// exists. The flashcards use the knowledge base file conventions for the front, optional
-    /// back, and optional name. Other files, such as images referenced by the markdown, are left
-    /// untouched.
+    /// exists. The lesson is always generated, even when the folder is missing or empty, so that
+    /// other courses can depend on it. The flashcards use the knowledge base file conventions for
+    /// the front, optional back, and optional name. Other files, such as images referenced by the
+    /// markdown, are left untouched.
     fn generate_introduction_lesson(
         course_manifest: &CourseManifest,
         course_root: &VfsPath,
-    ) -> Result<Option<(LessonManifest, Vec<ExerciseManifest>)>> {
-        // The introduction folder is optional. A course without it simply has no introduction
-        // lesson and no introduction dependency.
+        aural_training_dependencies: &[Ustr],
+    ) -> Result<(LessonManifest, Vec<ExerciseManifest>)> {
+        // Build the introduction lesson manifest. The lesson depends on the introduction lessons
+        // of the other aural training courses.
+        let lesson_id = Self::introduction_lesson_id(course_manifest.id);
+        let dependencies = aural_training_dependencies
+            .iter()
+            .map(|id| Self::introduction_lesson_id(*id))
+            .collect();
+        let lesson_manifest = LessonManifest {
+            id: lesson_id,
+            course_id: course_manifest.id,
+            name: format!("{} - Introduction", course_manifest.name),
+            description: None,
+            dependencies,
+            encompassed: vec![],
+            superseded: vec![],
+            metadata: Some(BTreeMap::from([(
+                "aural_training_lesson".to_string(),
+                vec![INTRODUCTION_FOLDER.to_string()],
+            )])),
+            lesson_instructions: None,
+            lesson_material: None,
+        };
+
+        // The introduction folder is optional. A missing folder simply produces an empty lesson.
         // grcov-excl-start
         let lesson_root = course_root
             .join(INTRODUCTION_FOLDER)
@@ -581,7 +614,7 @@ impl AuralTrainingConfig {
         })?;
         // grcov-excl-stop
         if !is_directory {
-            return Ok(None);
+            return Ok((lesson_manifest, Vec::new()));
         }
 
         // Group the flashcard files by short ID. Files that are not part of the introduction
@@ -621,7 +654,6 @@ impl AuralTrainingConfig {
         }
 
         // Convert each flashcard file set into an exercise that uses a standard flashcard asset.
-        let lesson_id = Self::introduction_lesson_id(course_manifest.id);
         let library_root = course_root.root();
         let mut exercises = Vec::new();
         for (short_id, files) in files_by_id {
@@ -690,23 +722,7 @@ impl AuralTrainingConfig {
             });
         }
 
-        // Build the introduction lesson that contains all the discovered flashcards.
-        let lesson_manifest = LessonManifest {
-            id: lesson_id,
-            course_id: course_manifest.id,
-            name: format!("{} - Introduction", course_manifest.name),
-            description: None,
-            dependencies: vec![],
-            encompassed: vec![],
-            superseded: vec![],
-            metadata: Some(BTreeMap::from([(
-                "aural_training_lesson".to_string(),
-                vec![INTRODUCTION_FOLDER.to_string()],
-            )])),
-            lesson_instructions: None,
-            lesson_material: None,
-        };
-        Ok(Some((lesson_manifest, exercises)))
+        Ok((lesson_manifest, exercises))
     }
 
     /// Generates the six practical lessons and their exercises for the course.
@@ -715,7 +731,7 @@ impl AuralTrainingConfig {
         patterns: &[(String, Vec<AuralTrainingFile>)],
         exercises: &[(String, Vec<AuralTrainingFile>)],
         course_root: &VfsPath,
-        has_introduction: bool,
+        aural_training_dependencies: &[Ustr],
     ) -> Result<Vec<(LessonManifest, Vec<ExerciseManifest>)>> {
         // Generate the lessons for both material folders in the order students progress through
         // them. Each lesson is generated even when its folder is empty.
@@ -751,7 +767,7 @@ impl AuralTrainingConfig {
                 material,
                 lesson_type,
                 &exercises,
-                has_introduction,
+                aural_training_dependencies,
             ));
         }
         Ok(lessons)
@@ -778,8 +794,12 @@ impl GenerateManifests for AuralTrainingConfig {
         _preferences: &UserPreferences,
     ) -> Result<GeneratedCourse> {
         // Generate the introduction lesson from its flashcards when the optional folder exists.
-        let introduction = Self::generate_introduction_lesson(course_manifest, course_root)?;
-        let has_introduction = introduction.is_some();
+        // The lesson is always generated so that other courses can depend on it.
+        let introduction = Self::generate_introduction_lesson(
+            course_manifest,
+            course_root,
+            &self.aural_training_dependencies,
+        )?;
 
         // Read and group the files in both material folders once.
         let patterns = Self::open_material_directory(course_root, Material::Patterns)?;
@@ -787,13 +807,13 @@ impl GenerateManifests for AuralTrainingConfig {
 
         // Generate all the practical lessons. Lessons are generated even when a folder is empty so
         // that the dependencies between lessons remain intact as the course is being built.
-        let mut lessons = introduction.into_iter().collect::<Vec<_>>();
+        let mut lessons = vec![introduction];
         lessons.extend(Self::generate_lessons(
             course_manifest,
             &patterns,
             &exercises,
             course_root,
-            has_introduction,
+            &self.aural_training_dependencies,
         )?);
 
         // Preserve the author's metadata while adding the course marker.
@@ -811,7 +831,7 @@ impl GenerateManifests for AuralTrainingConfig {
 #[cfg_attr(coverage, coverage(off))]
 mod test {
     use anyhow::Result;
-    use std::{fs, path::Path};
+    use std::{collections::HashSet, fs, path::Path};
 
     use crate::data::{BasicAsset, CourseGenerator, VerifyPaths};
 
@@ -1289,6 +1309,171 @@ mod test {
         Ok(())
     }
 
+    /// Verifies that aural training dependencies link the corresponding lessons in another course.
+    #[test]
+    fn lesson_dependencies_with_aural_training_dependencies() -> Result<()> {
+        let config = AuralTrainingConfig {
+            aural_training_dependencies: vec!["dependency_course".into()],
+            ..Default::default()
+        };
+        let (_temp_dir, course_root) = setup(&[])?;
+        let generated = config.generate_manifests(
+            &course_root,
+            &course_manifest(),
+            &UserPreferences::default(),
+        )?;
+        assert_eq!(generated.lessons.len(), 7);
+        assert_eq!(
+            get_lesson(&generated, "course::introduction").dependencies,
+            vec![Ustr::from("dependency_course::introduction")]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::imitation").dependencies,
+            vec![
+                Ustr::from("dependency_course::patterns::imitation"),
+                Ustr::from("course::introduction")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::reading").dependencies,
+            vec![
+                Ustr::from("dependency_course::patterns::reading"),
+                Ustr::from("course::patterns::imitation")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::dictation").dependencies,
+            vec![
+                Ustr::from("dependency_course::patterns::dictation"),
+                Ustr::from("course::patterns::reading")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::imitation").dependencies,
+            vec![
+                Ustr::from("dependency_course::exercises::imitation"),
+                Ustr::from("course::patterns::imitation")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::reading").dependencies,
+            vec![
+                Ustr::from("dependency_course::exercises::reading"),
+                Ustr::from("course::patterns::reading"),
+                Ustr::from("course::exercises::imitation")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::exercises::dictation").dependencies,
+            vec![
+                Ustr::from("dependency_course::exercises::dictation"),
+                Ustr::from("course::patterns::dictation"),
+                Ustr::from("course::exercises::reading")
+            ]
+        );
+        assert!(
+            generated
+                .lessons
+                .iter()
+                .all(|(lesson, _)| lesson.superseded.is_empty() && lesson.encompassed.is_empty())
+        );
+        Ok(())
+    }
+
+    /// Verifies that aural training dependencies link the corresponding lessons in two courses.
+    #[test]
+    fn generate_manifests_with_aural_training_dependencies() -> Result<()> {
+        let course1_config = AuralTrainingConfig::default();
+        let course2_config = AuralTrainingConfig {
+            aural_training_dependencies: vec!["course1".into()],
+            ..Default::default()
+        };
+        let build_manifest = |id: &str, config: &AuralTrainingConfig| CourseManifest {
+            id: id.into(),
+            name: id.into(),
+            dependencies: vec![],
+            encompassed: vec![],
+            superseded: vec![],
+            description: None,
+            authors: None,
+            metadata: None,
+            course_material: None,
+            course_instructions: None,
+            generator_config: Some(CourseGenerator::AuralTraining(config.clone())),
+        };
+        let temp_dir = tempfile::tempdir()?;
+        for course in ["course1", "course2"] {
+            fs::create_dir_all(temp_dir.path().join(course).join("patterns"))?;
+            fs::create_dir_all(temp_dir.path().join(course).join("exercises"))?;
+        }
+        let library_root = vfs_path(temp_dir.path());
+        let generated_course1 = course1_config.generate_manifests(
+            &library_root.join("course1")?,
+            &build_manifest("course1", &course1_config),
+            &UserPreferences::default(),
+        )?;
+        let generated_course2 = course2_config.generate_manifests(
+            &library_root.join("course2")?,
+            &build_manifest("course2", &course2_config),
+            &UserPreferences::default(),
+        )?;
+
+        assert!(
+            get_lesson(&generated_course1, "course1::introduction")
+                .dependencies
+                .is_empty()
+        );
+        assert_eq!(
+            get_lesson(&generated_course1, "course1::patterns::imitation").dependencies,
+            vec![Ustr::from("course1::introduction")]
+        );
+        assert_eq!(
+            get_lesson(&generated_course1, "course1::exercises::dictation").dependencies,
+            vec![
+                Ustr::from("course1::patterns::dictation"),
+                Ustr::from("course1::exercises::reading")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated_course2, "course2::introduction").dependencies,
+            vec![Ustr::from("course1::introduction")]
+        );
+        assert_eq!(
+            get_lesson(&generated_course2, "course2::patterns::imitation").dependencies,
+            vec![
+                Ustr::from("course1::patterns::imitation"),
+                Ustr::from("course2::introduction")
+            ]
+        );
+        assert_eq!(
+            get_lesson(&generated_course2, "course2::exercises::dictation").dependencies,
+            vec![
+                Ustr::from("course1::exercises::dictation"),
+                Ustr::from("course2::patterns::dictation"),
+                Ustr::from("course2::exercises::reading")
+            ]
+        );
+
+        let courses = [&generated_course1, &generated_course2];
+        let lesson_ids = courses
+            .iter()
+            .flat_map(|course| course.lessons.iter().map(|(lesson, _)| lesson.id))
+            .collect::<HashSet<_>>();
+        assert_eq!(lesson_ids.len(), 14);
+        for course in courses {
+            for (lesson, _) in &course.lessons {
+                for dependency in &lesson.dependencies {
+                    assert!(
+                        lesson_ids.contains(dependency),
+                        "dependency {dependency} for lesson {} was not generated",
+                        lesson.id
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Verifies that exercises are returned in short ID order.
     #[test]
     fn sorts_exercises_by_short_id() -> Result<()> {
@@ -1360,8 +1545,8 @@ mod test {
         Ok(())
     }
 
-    /// Verifies that a course without an introduction folder has no introduction lesson or
-    /// introduction dependency.
+    /// Verifies that a course without an introduction folder still has an empty introduction
+    /// lesson that other lessons can depend on.
     #[test]
     fn missing_introduction_is_allowed() -> Result<()> {
         let (temp_dir, course_root) = setup(&[])?;
@@ -1372,17 +1557,16 @@ mod test {
                 &course_manifest(),
                 &UserPreferences::default(),
             )?;
-        assert_eq!(generated.lessons.len(), 6);
+        assert_eq!(generated.lessons.len(), 7);
+        assert!(lesson_exercises(&generated, "course::introduction").is_empty());
         assert!(
-            generated
-                .lessons
-                .iter()
-                .all(|(lesson, _)| lesson.id != "course::introduction")
-        );
-        assert!(
-            get_lesson(&generated, "course::patterns::imitation")
+            get_lesson(&generated, "course::introduction")
                 .dependencies
                 .is_empty()
+        );
+        assert_eq!(
+            get_lesson(&generated, "course::patterns::imitation").dependencies,
+            vec![Ustr::from("course::introduction")]
         );
         assert_eq!(
             get_lesson(&generated, "course::patterns::reading").dependencies,
