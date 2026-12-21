@@ -75,7 +75,7 @@ pub enum SolfegeSystem {
 pub struct AuralTrainingConfig {
     /// The preferred solfège system for this course. Some courses have a preference, such as
     /// using do-based minor to hear the tonic as do in both major and minor.
-    preferred_solfege: Option<SolfegeSystem>,
+    pub preferred_solfege: Option<SolfegeSystem>,
 }
 
 /// The folder from which an aural training lesson takes its exercises.
