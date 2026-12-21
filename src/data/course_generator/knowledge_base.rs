@@ -15,6 +15,8 @@ use crate::data::{
     GeneratedCourse, LessonManifest, NormalizePaths, UserPreferences, normalize_path,
 };
 
+use super::with_suffix;
+
 /// The suffix used to recognize a directory as a knowledge base lesson.
 pub const LESSON_SUFFIX: &str = ".lesson";
 
@@ -124,38 +126,34 @@ impl TryFrom<&str> for KnowledgeBaseFile {
 
     /// Converts a file name to a `KnowledgeBaseFile` variant.
     fn try_from(file_name: &str) -> Result<Self> {
-        match file_name {
-            LESSON_DEPENDENCIES_FILE => Ok(KnowledgeBaseFile::LessonDependencies),
-            LESSON_SUPERSEDED_FILE => Ok(KnowledgeBaseFile::LessonSuperseded),
-            LESSON_ENCOMPASSED_FILE => Ok(KnowledgeBaseFile::LessonEncompassed),
-            LESSON_NAME_FILE => Ok(KnowledgeBaseFile::LessonName),
-            LESSON_DESCRIPTION_FILE => Ok(KnowledgeBaseFile::LessonDescription),
-            LESSON_METADATA_FILE => Ok(KnowledgeBaseFile::LessonMetadata),
-            LESSON_MATERIAL_FILE => Ok(KnowledgeBaseFile::LessonMaterial),
-            LESSON_INSTRUCTIONS_FILE => Ok(KnowledgeBaseFile::LessonInstructions),
-            LESSON_DEFAULT_EXERCISE_TYPE_FILE => Ok(KnowledgeBaseFile::LessonDefaultExerciseType),
-            file_name if file_name.ends_with(EXERCISE_FRONT_SUFFIX) => {
-                let short_id = file_name.strip_suffix(EXERCISE_FRONT_SUFFIX).unwrap();
-                Ok(KnowledgeBaseFile::ExerciseFront(short_id.to_string()))
-            }
-            file_name if file_name.ends_with(EXERCISE_BACK_SUFFIX) => {
-                let short_id = file_name.strip_suffix(EXERCISE_BACK_SUFFIX).unwrap();
-                Ok(KnowledgeBaseFile::ExerciseBack(short_id.to_string()))
-            }
-            file_name if file_name.ends_with(EXERCISE_NAME_SUFFIX) => {
-                let short_id = file_name.strip_suffix(EXERCISE_NAME_SUFFIX).unwrap();
-                Ok(KnowledgeBaseFile::ExerciseName(short_id.to_string()))
-            }
-            file_name if file_name.ends_with(EXERCISE_DESCRIPTION_SUFFIX) => {
-                let short_id = file_name.strip_suffix(EXERCISE_DESCRIPTION_SUFFIX).unwrap();
-                Ok(KnowledgeBaseFile::ExerciseDescription(short_id.to_string()))
-            }
-            file_name if file_name.ends_with(EXERCISE_TYPE_SUFFIX) => {
-                let short_id = file_name.strip_suffix(EXERCISE_TYPE_SUFFIX).unwrap();
-                Ok(KnowledgeBaseFile::ExerciseType(short_id.to_string()))
-            }
-            _ => Err(anyhow!("Not a valid knowledge base file name: {file_name}")),
+        let lesson_file = match file_name {
+            LESSON_DEPENDENCIES_FILE => Some(KnowledgeBaseFile::LessonDependencies),
+            LESSON_SUPERSEDED_FILE => Some(KnowledgeBaseFile::LessonSuperseded),
+            LESSON_ENCOMPASSED_FILE => Some(KnowledgeBaseFile::LessonEncompassed),
+            LESSON_NAME_FILE => Some(KnowledgeBaseFile::LessonName),
+            LESSON_DESCRIPTION_FILE => Some(KnowledgeBaseFile::LessonDescription),
+            LESSON_METADATA_FILE => Some(KnowledgeBaseFile::LessonMetadata),
+            LESSON_MATERIAL_FILE => Some(KnowledgeBaseFile::LessonMaterial),
+            LESSON_INSTRUCTIONS_FILE => Some(KnowledgeBaseFile::LessonInstructions),
+            LESSON_DEFAULT_EXERCISE_TYPE_FILE => Some(KnowledgeBaseFile::LessonDefaultExerciseType),
+            _ => None,
+        };
+        if let Some(file) = lesson_file {
+            return Ok(file);
         }
+
+        with_suffix(file_name, EXERCISE_FRONT_SUFFIX, Self::ExerciseFront)
+            .or_else(|| with_suffix(file_name, EXERCISE_BACK_SUFFIX, Self::ExerciseBack))
+            .or_else(|| with_suffix(file_name, EXERCISE_NAME_SUFFIX, Self::ExerciseName))
+            .or_else(|| {
+                with_suffix(
+                    file_name,
+                    EXERCISE_DESCRIPTION_SUFFIX,
+                    Self::ExerciseDescription,
+                )
+            })
+            .or_else(|| with_suffix(file_name, EXERCISE_TYPE_SUFFIX, Self::ExerciseType))
+            .ok_or_else(|| anyhow!("Not a valid knowledge base file name: {file_name}"))
     }
 }
 
